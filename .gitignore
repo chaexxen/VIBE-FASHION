@@ -1,0 +1,31 @@
+# 환경 변수와 민감한 설정
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 테스트 및 개발 도구
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# 운영체제 및 편집기
+.DS_Store
+Thumbs.db
+.vscode/
+.env
+venv/
+__pycache__/
+*.pyc
+.DS_Store
+*.log
+

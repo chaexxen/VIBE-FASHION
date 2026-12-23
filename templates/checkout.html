@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}주문하기 — VIBE-FASHION{% endblock %}
+{% block content %}
+<section class="page-heading section-wrap"><span class="eyebrow">ALMOST YOURS</span><h1>주문하기</h1><p>배송 정보를 입력해 주세요.</p></section>
+<section class="checkout-page section-wrap">
+  <form class="checkout-form" action="{{ url_for('main.checkout') }}" method="post">
+    <h2>배송 정보</h2>
+    {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+    <label for="name">받는 분</label><input id="name" name="name" autocomplete="name" required>
+    <label for="address">배송 주소</label><input id="address" name="address" autocomplete="street-address" required>
+    <label for="phone">연락처 <span>(선택)</span></label><input id="phone" name="phone" type="tel" autocomplete="tel" placeholder="010-0000-0000">
+    <button class="button button-dark full-button" type="submit">주문 완료하기 <span>→</span></button>
+  </form>
+  <aside class="order-summary"><span class="eyebrow">YOUR ORDER</span><h2>주문 내역</h2><p class="demo-note">데모 주문이며 실제 결제는 진행되지 않습니다.</p>
+    {% for item in items %}<div class="checkout-item"><span>{{ item.name }} <small>× {{ item.quantity }}</small></span><strong>{{ "{:,}".format(item.price * item.quantity) }}원</strong></div>{% endfor %}
+    <div class="summary-row"><span>배송비</span><span>{{ "무료" if subtotal >= 70000 else "3,000원" }}</span></div><div class="summary-total"><span>총 결제 금액</span><strong>{{ "{:,}".format(subtotal + (0 if subtotal >= 70000 else 3000)) }}원</strong></div>
+  </aside>
+</section>
+{% endblock %}
