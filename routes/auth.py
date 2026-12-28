@@ -42,6 +42,9 @@ ERROR_MESSAGES = {
     "signup_required": "이메일과 비밀번호를 입력해 주세요.",
     "password_mismatch": "비밀번호가 서로 일치하지 않습니다.",
     "signup_failed": "회원가입 중 오류가 발생했습니다. 입력 정보를 확인해 주세요.",
+    "signup_rate_limited": "인증 메일 요청이 너무 잦습니다. 마지막 요청 후 1분 이상 기다린 뒤 다시 시도해 주세요.",
+    "signup_database_error": "Supabase에서 사용자 저장 중 데이터베이스 오류가 발생했습니다. 잠시 후 다시 시도해도 반복되면 관리자에게 문의해 주세요.",
+    "signup_existing_user": "이미 가입된 이메일입니다. 로그인하거나 비밀번호 찾기를 이용해 주세요.",
     "invalid_confirmation": "인증 링크가 올바르지 않거나 만료되었습니다.",
     "forgot_password_required": "이메일을 입력해 주세요.",
     "password_email_failed": "재설정 메일을 보내지 못했습니다. 이메일 주소를 확인해 주세요.",
@@ -93,6 +96,18 @@ def _messages():
         ERROR_MESSAGES.get(request.args.get("error")),
         SUCCESS_MESSAGES.get(request.args.get("message")),
     )
+
+
+def _signup_error_code(exc):
+    status = getattr(exc, "status", None)
+    message = str(exc).lower()
+    if status == 429 or "too many requests" in message or "only request this after" in message:
+        return "signup_rate_limited"
+    if "database error saving new user" in message:
+        return "signup_database_error"
+    if "already registered" in message or "user already exists" in message:
+        return "signup_existing_user"
+    return "signup_failed"
 
 
 def login_required(view):
@@ -168,9 +183,9 @@ def signup():
         return redirect(
             url_for("auth.signup_complete", message="signup_email_sent")
         )
-    except Exception:
+    except Exception as exc:
         current_app.logger.exception("Supabase 회원가입이 실패했습니다.")
-        return _error_redirect("auth.signup", "signup_failed")
+        return _error_redirect("auth.signup", _signup_error_code(exc))
 
 
 @auth_bp.get("/auth/signup-complete")

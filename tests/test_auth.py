@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from app import create_app
 from routes.auth import _FlaskSessionStorage, _supabase_client
+from supabase_auth.errors import AuthApiError
 
 
 class AuthRoutesTest(unittest.TestCase):
@@ -56,6 +57,63 @@ class AuthRoutesTest(unittest.TestCase):
         )
         completion = self.client.get(response.headers["Location"])
         self.assertIn("인증 메일을 보냈습니다", completion.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_signup_rate_limit_shows_wait_message_instead_of_generic_error(
+        self, create_client
+    ):
+        create_client.return_value.auth.sign_up.side_effect = AuthApiError(
+            "For security purposes, you can only request this after 17 seconds.",
+            429,
+            None,
+        )
+
+        response = self.client.post(
+            "/auth/signup",
+            data={
+                "email": "member@example.test",
+                "password": "secret",
+                "password_confirm": "secret",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/signup?error=signup_rate_limited"
+        )
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("마지막 요청 후 1분 이상 기다린 뒤", page.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_signup_database_error_is_not_reported_as_success(self, create_client):
+        create_client.return_value.auth.sign_up.side_effect = AuthApiError(
+            "Database error saving new user", 500, None
+        )
+
+        response = self.client.post(
+            "/auth/signup",
+            data={
+                "email": "member@example.test",
+                "password": "secret",
+                "password_confirm": "secret",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/signup?error=signup_database_error"
+        )
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("데이터베이스 오류가 발생했습니다", page.get_data(as_text=True))
+        self.assertNotIn("/auth/signup-complete", response.headers["Location"])
 
     @patch.dict(
         os.environ,
