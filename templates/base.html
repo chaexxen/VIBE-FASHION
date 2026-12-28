@@ -36,6 +36,11 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h2l2.2 11.1a2 2 0 0 0 2 1.6h8.5a2 2 0 0 0 2-1.6L21 8H6"></path><circle cx="10" cy="20" r="1"></circle><circle cx="18" cy="20" r="1"></circle></svg>
         <span class="cart-label">장바구니</span><span class="cart-count">{{ cart_count }}</span>
       </a>
+      {% if session.get("user_id") %}
+      <a class="signup-link" href="{{ url_for('auth.mypage') }}">마이페이지</a>
+      {% else %}
+      <a class="signup-link" href="{{ url_for('auth.signup') }}">회원가입</a>
+      {% endif %}
     </div>
   </header>
   <main>{% block content %}{% endblock %}</main>

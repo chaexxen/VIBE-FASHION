@@ -13,8 +13,10 @@ def create_app():
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 
     from routes.main import main_bp
+    from routes.auth import auth_bp
 
     app.register_blueprint(main_bp)
+    app.register_blueprint(auth_bp)
     return app
 
 

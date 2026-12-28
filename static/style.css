@@ -36,6 +36,8 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .search-form button, .cart-link { border: 0; background: none; color: var(--ink); padding: 0; cursor: pointer; }
 .search-form svg, .cart-link svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .cart-link { display: flex; align-items: center; gap: 7px; font-size: 10px; }
+.signup-link { color: var(--ink); font-size: 10px; white-space: nowrap; }
+.signup-link:hover { color: var(--red); }
 .cart-count { width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; background: var(--navy); color: white; font-size: 9px; }
 .menu-toggle { display: none; }
 .hero { position: relative; min-height: 570px; height: min(660px, 67vw); overflow: hidden; background: linear-gradient(135deg, var(--navy) 0%, #05070c 100%); color: #fff; }
@@ -184,7 +186,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .wordmark { justify-self: center; gap: 7px; }
   .wordmark-icon { width: 34px; height: 34px; font-size: 10px; }
   .wordmark-name { font-size: 11px; letter-spacing: .12em; }
-  .header-actions { gap: 0; }
+  .header-actions { gap: 8px; }
   .search-form { display: none; }
   .cart-link svg { width: 18px; }
   .main-nav { position: absolute; top: 72px; left: 0; right: 0; display: none; flex-direction: column; align-items: stretch; gap: 0; padding: 8px 22px 15px; background: var(--cream); border-top: 1px solid var(--line); box-shadow: 0 12px 18px rgba(55,40,30,.08); }

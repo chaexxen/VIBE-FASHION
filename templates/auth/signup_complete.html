@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}이메일 인증 — VIBE-FASHION{% endblock %}
+{% block content %}
+<section class="container py-5" style="max-width: 640px;">
+  <h1 class="h2 mb-4">이메일 인증</h1>
+  {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+  <div class="alert alert-success" role="alert">
+    인증 메일을 보냈습니다. 메일함에서 인증 링크를 눌러 가입을 완료해 주세요.
+  </div>
+  <a class="btn btn-dark" href="{{ url_for('auth.login') }}">로그인으로 이동</a>
+</section>
+{% endblock %}
