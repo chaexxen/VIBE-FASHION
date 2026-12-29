@@ -724,12 +724,15 @@ class AuthRoutesTest(unittest.TestCase):
         html = response.get_data(as_text=True)
         for tab in ("내 정보", "주문 내역", "환불 내역"):
             self.assertIn(tab, html)
-        self.assertIn('data-bs-toggle="tab"', html)
+        self.assertEqual(html.count('role="tab"'), 3)
         self.assertNotIn("회원 정보 수정", html)
+        self.assertIn('data-bs-toggle="tab"', html)
         self.assertIn('id="profile-pane"', html)
+        self.assertNotIn('id="edit-profile-pane"', html)
         self.assertIn("<dd class=\"col-sm-9\">회원 이름</dd>", html)
         self.assertIn("<dd class=\"col-sm-9\">profile@example.test</dd>", html)
         self.assertIn("<dd class=\"col-sm-9 mb-0\">010-1234-5678</dd>", html)
+        self.assertIn('data-bs-target="#change-password-modal"', html)
         self.assertIn('value="회원 이름"', html)
         self.assertIn('value="profile@example.test"', html)
         self.assertIn('value="010-1234-5678"', html)
@@ -825,7 +828,8 @@ class AuthRoutesTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
-            response.headers["Location"], "/mypage?message=profile_updated"
+            response.headers["Location"],
+            "/mypage?message=profile_updated",
         )
         query.update.assert_called_once_with(
             {"full_name": "새 이름", "phone": "010-9876-5432"}
@@ -929,6 +933,42 @@ class AuthRoutesTest(unittest.TestCase):
         auth.admin.update_user_by_id.assert_not_called()
         page = self.client.get(response.headers["Location"])
         self.assertIn("현재 비밀번호가 일치하지 않습니다", page.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_change_password_stops_when_reauthentication_returns_no_user(
+        self, create_client
+    ):
+        auth_session = self.auth_session()
+        auth = create_client.return_value.auth
+        auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123", app_metadata={"provider": "email"}
+        )
+        auth.sign_in_with_password.return_value.user = None
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.post(
+            "/mypage/change-password",
+            data={
+                "current_password": "wrong-secret",
+                "new_password": "new-secret",
+                "password_confirm": "new-secret",
+            },
+        )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?error=password_change_current_invalid",
+        )
+        auth.admin.update_user_by_id.assert_not_called()
 
     @patch.dict(
         os.environ,

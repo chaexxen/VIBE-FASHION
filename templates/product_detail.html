@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }} — VIBE-FASHION{% endblock %}
+{% block content %}
+<section class="product-detail section-wrap py-5">
+  <nav aria-label="현재 위치" class="mb-4">
+    <a class="text-muted" href="{{ url_for('main.home') }}">홈</a>
+    <span class="mx-2 text-muted">/</span>
+    <span>{{ product.name }}</span>
+  </nav>
+  <div class="row g-5 align-items-start">
+    <div class="col-12 col-lg-6">
+      <img class="product-detail-image img-fluid w-100" src="{{ product.thumbnail_url }}" alt="{{ product.name }}">
+    </div>
+    <div class="col-12 col-lg-6">
+      <span class="eyebrow text-danger">{{ category or "VIBE-FASHION" }}</span>
+      <h1 class="product-detail-name mt-3">{{ product.name }}</h1>
+      <div class="product-detail-prices my-4"
+           data-base-price="{{ product.sale_price if product.sale_price is not none else product.price }}"
+           data-base-original-price="{{ product.price }}">
+        {% if product.sale_price is not none %}
+        <del class="product-detail-original" id="product-original-price">{{ "{:,}".format(product.price) }}원</del>
+        <strong class="product-detail-sale" id="product-sale-price">{{ "{:,}".format(product.sale_price) }}원</strong>
+        {% else %}
+        <strong class="product-detail-sale" id="product-sale-price">{{ "{:,}".format(product.price) }}원</strong>
+        {% endif %}
+      </div>
+      {% if product.description %}
+      <p class="product-detail-description">{{ product.description }}</p>
+      {% endif %}
+      <hr class="my-4">
+      <form class="product-purchase-form" action="{{ url_for('main.add_product_to_cart', product_id=product.id) }}" method="post"
+            {% if colors %}data-sizes-url="{{ url_for('main.product_sizes', product_id=product.id) }}"{% endif %}>
+        {% if colors %}
+        <div class="mb-3">
+          <label class="form-label" for="product-color">색상</label>
+          <select class="form-select" id="product-color" name="color" required>
+            <option value="" selected disabled>색상을 선택해 주세요</option>
+            {% for color in colors %}
+            <option value="{{ color }}">{{ color }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="product-size">사이즈</label>
+          <select class="form-select" id="product-size" name="size" required disabled>
+            <option value="" selected disabled>먼저 색상을 선택해 주세요</option>
+          </select>
+          <div class="form-text" id="size-status" aria-live="polite"></div>
+        </div>
+        {% else %}
+        <p class="text-muted small">선택 가능한 옵션이 없는 상품입니다.</p>
+        {% endif %}
+        <div class="mb-4">
+          <label class="form-label" for="product-quantity">수량</label>
+          <input class="form-control product-quantity" id="product-quantity" name="quantity" type="number" min="1" max="10" value="1" required>
+        </div>
+        <button class="btn btn-dark btn-lg w-100" id="add-to-cart-button" type="submit"{% if colors %} disabled{% endif %}>
+          장바구니 담기
+        </button>
+      </form>
+    </div>
+  </div>
+</section>
+{% if colors %}
+<script>
+  const purchaseForm = document.querySelector(".product-purchase-form");
+  const colorSelect = document.querySelector("#product-color");
+  const sizeSelect = document.querySelector("#product-size");
+  const quantityInput = document.querySelector("#product-quantity");
+  const addToCartButton = document.querySelector("#add-to-cart-button");
+  const sizeStatus = document.querySelector("#size-status");
+  const priceContainer = document.querySelector(".product-detail-prices");
+  const salePrice = document.querySelector("#product-sale-price");
+  const originalPrice = document.querySelector("#product-original-price");
+  const basePrice = Number(priceContainer.dataset.basePrice);
+  const baseOriginalPrice = Number(priceContainer.dataset.baseOriginalPrice);
+  const formatPrice = (amount) => `${new Intl.NumberFormat("ko-KR").format(amount)}원`;
+
+  // 색상이 바뀌면 해당 색상의 사이즈별 재고를 다시 조회합니다.
+  colorSelect.addEventListener("change", async () => {
+    const selectedColor = colorSelect.value;
+    sizeSelect.disabled = true;
+    sizeSelect.replaceChildren(new Option("사이즈를 불러오는 중입니다", ""));
+    addToCartButton.disabled = true;
+    sizeStatus.textContent = "";
+    quantityInput.max = "10";
+    quantityInput.value = "1";
+    salePrice.textContent = formatPrice(basePrice);
+    if (originalPrice) {
+      originalPrice.textContent = formatPrice(baseOriginalPrice);
+    }
+
+    try {
+      const url = new URL(purchaseForm.dataset.sizesUrl, window.location.origin);
+      url.searchParams.set("color", colorSelect.value);
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error("사이즈 정보를 불러오지 못했습니다.");
+      }
+      const sizes = await response.json();
+      if (colorSelect.value !== selectedColor) {
+        return;
+      }
+      sizeSelect.replaceChildren(new Option("사이즈를 선택해 주세요", ""));
+      sizes.forEach(({ size, stock, additional_price }) => {
+        const label = stock === 0 ? `${size} (품절)` : size;
+        const option = new Option(label, size);
+        option.disabled = stock === 0;
+        option.dataset.stock = String(stock);
+        option.dataset.additionalPrice = String(additional_price);
+        sizeSelect.add(option);
+      });
+      sizeSelect.disabled = sizes.length === 0;
+      sizeStatus.textContent = sizes.length ? "" : "선택 가능한 사이즈가 없습니다.";
+    } catch (error) {
+      if (colorSelect.value !== selectedColor) {
+        return;
+      }
+      sizeSelect.replaceChildren(new Option("사이즈를 불러오지 못했습니다", ""));
+      sizeStatus.textContent = error.message;
+    }
+  });
+
+  sizeSelect.addEventListener("change", () => {
+    const selectedOption = sizeSelect.selectedOptions[0];
+    const stock = Number(selectedOption.dataset.stock);
+    const additionalPrice = Number(selectedOption.dataset.additionalPrice || "0");
+    quantityInput.max = String(Math.min(10, stock));
+    quantityInput.value = "1";
+    salePrice.textContent = formatPrice(basePrice + additionalPrice);
+    if (originalPrice) {
+      originalPrice.textContent = formatPrice(baseOriginalPrice + additionalPrice);
+    }
+    addToCartButton.disabled = stock < 1;
+  });
+</script>
+{% endif %}
+{% endblock %}

@@ -33,15 +33,24 @@
     {% for product in products %}
     <article class="product-card">
       <div class="product-image-wrap">
-        <img class="product-image" src="{{ product.thumbnail_url }}" alt="{{ product.name }}" loading="lazy">
+        <a href="{{ url_for('main.product_detail', product_id=product.id) }}" aria-label="{{ product.name }} 상세 보기">
+          <img class="product-image" src="{{ product.thumbnail_url }}" alt="{{ product.name }}" loading="lazy">
+        </a>
         <button class="wish-button" aria-label="{{ product.name }} 찜하기" type="button">♡</button>
         <form class="quick-add" action="{{ url_for('main.add_product_to_cart', product_id=product.id) }}" method="post">
           <button type="submit" aria-label="{{ product.name }} 장바구니에 담기"><span>장바구니 담기</span><span aria-hidden="true">+</span></button>
         </form>
       </div>
       <div class="product-meta"><span>{{ product.category }}</span><span class="swatch" aria-hidden="true"></span></div>
-      <h3>{{ product.name }}</h3>
-      <strong class="product-price">{{ product.price }}</strong>
+      <h3><a href="{{ url_for('main.product_detail', product_id=product.id) }}">{{ product.name }}</a></h3>
+      <div class="product-card-prices">
+        {% if product.sale_price is not none %}
+        <del class="product-original-price">{{ "{:,}".format(product.price) }}원</del>
+        <strong class="product-price">{{ "{:,}".format(product.sale_price) }}원</strong>
+        {% else %}
+        <strong class="product-price">{{ "{:,}".format(product.price) }}원</strong>
+        {% endif %}
+      </div>
     </article>
     {% endfor %}
   </div>

@@ -22,7 +22,7 @@ class HomeProductsTest(unittest.TestCase):
         query.limit.return_value = query
         query.execute.return_value.data = [
             {"id": "shirt-123", "name": "티셔츠", "price": 19900, "thumbnail_url": "https://example.test/shirt.jpg",
-             "categories": {"name": "상의"}},
+             "sale_price": 15000, "categories": {"name": "상의"}},
             {"id": "bag-456", "name": "가방", "price": 30000, "thumbnail_url": "https://example.test/bag.jpg",
              "categories": {"name": "가방"}},
         ]
@@ -32,6 +32,7 @@ class HomeProductsTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("티셔츠", html)
         self.assertIn("19,900원", html)
+        self.assertIn("15,000원", html)
         self.assertIn("https://example.test/shirt.jpg", html)
         self.assertNotIn("https://example.test/bag.jpg", html)
         self.assertIn('action="/cart/add/product/shirt-123"', html)
@@ -40,6 +41,147 @@ class HomeProductsTest(unittest.TestCase):
         query.eq.assert_any_call("is_active", True)
         query.eq.assert_any_call("is_featured", True)
         query.limit.assert_called_once_with(4)
+
+    @patch.dict(os.environ, {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"})
+    @patch("routes.main.create_client")
+    def test_product_detail_displays_sale_price_and_distinct_colors(self, create_client):
+        product_query = MagicMock()
+        option_query = MagicMock()
+        product_query.select.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.limit.return_value = product_query
+        product_query.execute.return_value.data = [
+            {
+                "id": "tee-123",
+                "name": "기본 티셔츠",
+                "price": 29900,
+                "sale_price": 0,
+                "thumbnail_url": "https://example.test/tee.jpg",
+                "description": "편안한 티셔츠",
+                "categories": {"name": "상의"},
+            }
+        ]
+        option_query.select.return_value = option_query
+        option_query.eq.return_value = option_query
+        option_query.execute.return_value.data = [
+            {"color": "블랙"},
+            {"color": "블랙"},
+            {"color": "화이트"},
+        ]
+        create_client.return_value.table.side_effect = [product_query, option_query]
+
+        response = self.client.get("/products/tee-123")
+        html = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("29,900원", html)
+        self.assertIn("0원", html)
+        self.assertEqual(html.count('value="블랙"'), 1)
+        self.assertIn('id="product-color"', html)
+        self.assertIn('id="product-size"', html)
+        self.assertIn("fetch(url)", html)
+        self.assertIn('data-sizes-url="/api/products/tee-123/sizes"', html)
+        self.assertIn("basePrice + additionalPrice", html)
+
+    @patch.dict(os.environ, {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"})
+    @patch("routes.main.create_client")
+    def test_product_sizes_returns_stock_per_size(self, create_client):
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.order.return_value = query
+        query.execute.return_value.data = [
+            {"size": "S", "stock": 0, "additional_price": 0},
+            {"size": "M", "stock": 4, "additional_price": 2500},
+        ]
+
+        response = self.client.get("/api/products/tee-123/sizes?color=블랙")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(),
+            [
+                {"size": "S", "stock": 0, "additional_price": 0},
+                {"size": "M", "stock": 4, "additional_price": 2500},
+            ],
+        )
+        query.select.assert_called_once_with("size,stock,additional_price")
+        query.eq.assert_any_call("product_id", "tee-123")
+        query.eq.assert_any_call("color", "블랙")
+
+    @patch.dict(os.environ, {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"})
+    @patch("routes.main.create_client")
+    def test_cart_price_includes_variant_additional_price(self, create_client):
+        product_query = MagicMock()
+        product_query.select.return_value = product_query
+        product_query.in_.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.execute.return_value.data = [
+            {
+                "id": "tee-123",
+                "name": "기본 티셔츠",
+                "price": 10000,
+                "sale_price": 8000,
+                "thumbnail_url": "https://example.test/tee.jpg",
+                "categories": {"name": "상의"},
+            }
+        ]
+        option_query = MagicMock()
+        option_query.select.return_value = option_query
+        option_query.in_.return_value = option_query
+        option_query.execute.return_value.data = [
+            {
+                "product_id": "tee-123",
+                "color": "블랙",
+                "size": "M",
+                "additional_price": 500,
+            }
+        ]
+        create_client.return_value.table.side_effect = [product_query, option_query]
+        with self.client.session_transaction() as flask_session:
+            flask_session["cart"] = {"product:tee-123|%EB%B8%94%EB%9E%99|M": 2}
+
+        response = self.client.get("/cart")
+        html = response.get_data(as_text=True)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("8,500원", html)
+        self.assertIn("17,000원", html)
+        self.assertIn("블랙 / M", html)
+
+    @patch.dict(os.environ, {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"})
+    @patch("routes.main.create_client")
+    def test_detail_add_to_cart_validates_stock_and_keeps_variant(self, create_client):
+        product_query = MagicMock()
+        option_query = MagicMock()
+        product_query.select.return_value = product_query
+        product_query.eq.return_value = product_query
+        product_query.limit.return_value = product_query
+        product_query.execute.return_value.data = [{"id": "tee-123"}]
+        option_query.select.return_value = option_query
+        option_query.eq.return_value = option_query
+        option_query.limit.return_value = option_query
+        option_query.execute.return_value.data = [{"stock": 3}]
+        create_client.return_value.table.side_effect = [
+            product_query,
+            option_query,
+            product_query,
+            option_query,
+        ]
+
+        response = self.client.post(
+            "/cart/add/product/tee-123",
+            data={"color": "블랙", "size": "M", "quantity": "2"},
+        )
+        over_stock = self.client.post(
+            "/cart/add/product/tee-123",
+            data={"color": "블랙", "size": "M", "quantity": "2"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(over_stock.status_code, 400)
+        with self.client.session_transaction() as flask_session:
+            self.assertEqual(flask_session["cart"]["product:tee-123|%EB%B8%94%EB%9E%99|M"], 2)
 
     @patch.dict(
         os.environ,

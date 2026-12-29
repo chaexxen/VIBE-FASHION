@@ -1,6 +1,7 @@
 import os
+from urllib.parse import quote, unquote
 
-from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request, session, url_for
 from supabase import create_client
 
 main_bp = Blueprint("main", __name__)
@@ -65,18 +66,25 @@ def cart_items():
     """세션 장바구니의 상품 ID를 최신 상품 정보와 연결합니다."""
     cart = session.get("cart", {})
     legacy_products = {str(product["id"]): product for product in PRODUCTS}
-    stored_product_ids = [
-        cart_key[len(PRODUCT_CART_PREFIX):]
-        for cart_key in cart
-        if cart_key.startswith(PRODUCT_CART_PREFIX)
-    ]
+    stored_product_ids = set()
+    options_by_cart_key = {}
+    for cart_key in cart:
+        if not cart_key.startswith(PRODUCT_CART_PREFIX):
+            continue
+        product_key, separator, variant_key = cart_key[len(PRODUCT_CART_PREFIX):].partition("|")
+        stored_product_ids.add(product_key)
+        if separator:
+            color_key, variant_separator, size_key = variant_key.partition("|")
+            if variant_separator:
+                options_by_cart_key[cart_key] = (unquote(color_key), unquote(size_key))
     products_by_id = {}
+    option_prices = {}
     if stored_product_ids:
         response = (
             _public_supabase_client()
             .table("products")
-            .select("id,name,price,thumbnail_url,categories(name)")
-            .in_("id", stored_product_ids)
+            .select("id,name,price,sale_price,thumbnail_url,categories(name)")
+            .in_("id", list(stored_product_ids))
             .eq("is_active", True)
             .execute()
         )
@@ -90,27 +98,75 @@ def cart_items():
             str(product["id"]): {
                 "id": product["id"],
                 "name": product["name"],
-                "price": int(product["price"]),
+                "price": int(
+                    product["sale_price"]
+                    if product.get("sale_price") is not None
+                    else product["price"]
+                ),
                 "thumbnail_url": product.get("thumbnail_url"),
                 "category": _category_name(product),
                 "color": "",
             }
             for product in rows
         }
+        variant_product_ids = {
+            cart_key[len(PRODUCT_CART_PREFIX):].partition("|")[0]
+            for cart_key in options_by_cart_key
+        }
+        if variant_product_ids:
+            option_response = (
+                _public_supabase_client()
+                .table("product_options")
+                .select("product_id,color,size,additional_price")
+                .in_("product_id", list(variant_product_ids))
+                .execute()
+            )
+            option_rows = option_response.data
+            if not isinstance(option_rows, list) or not all(
+                isinstance(option, dict)
+                and option.get("product_id") is not None
+                and isinstance(option.get("color"), str)
+                and isinstance(option.get("size"), str)
+                and (
+                    option.get("additional_price") is None
+                    or (
+                        isinstance(option.get("additional_price"), int)
+                        and not isinstance(option.get("additional_price"), bool)
+                    )
+                )
+                for option in option_rows
+            ):
+                raise ValueError("Supabase 장바구니 옵션 응답이 예상한 형식이 아닙니다.")
+            option_prices = {
+                (str(option["product_id"]), option["color"], option["size"]):
+                    option.get("additional_price") or 0
+                for option in option_rows
+            }
 
     items = []
     for cart_key, quantity in cart.items():
         if cart_key in legacy_products:
             product = legacy_products[cart_key]
         elif cart_key.startswith(PRODUCT_CART_PREFIX):
-            product = products_by_id.get(cart_key[len(PRODUCT_CART_PREFIX):])
+            product_key = cart_key[len(PRODUCT_CART_PREFIX):].partition("|")[0]
+            product = products_by_id.get(product_key)
         else:
             product = None
         if quantity and product:
+            color, size = options_by_cart_key.get(cart_key, ("", ""))
+            if color and size and cart_key.startswith(PRODUCT_CART_PREFIX):
+                product_key = cart_key[len(PRODUCT_CART_PREFIX):].partition("|")[0]
+                product = {
+                    **product,
+                    "price": product["price"]
+                    + option_prices.get((product_key, color, size), 0),
+                }
             items.append(
                 {
                     **product,
                     "id": cart_key,
+                    "color": " / ".join(value for value in (color, size) if value)
+                    or product.get("color", ""),
                     "thumbnail_url": product.get("thumbnail_url")
                     or f'https://picsum.photos/seed/{product.get("image", "fashion")}/360/460',
                     "quantity": quantity,
@@ -144,7 +200,7 @@ def home():
         response = (
             _public_supabase_client()
             .table("products")
-            .select("id,name,price,thumbnail_url,categories(name)")
+            .select("id,name,price,sale_price,thumbnail_url,categories(name)")
             .eq("is_active", True)
             .eq("is_featured", True)
             .limit(4)
@@ -161,7 +217,8 @@ def home():
         {
             "id": item["id"],
             "name": item["name"],
-            "price": f'{item["price"]:,}원',
+            "price": item["price"],
+            "sale_price": item.get("sale_price"),
             "thumbnail_url": item["thumbnail_url"],
             "category": _category_name(item),
         }
@@ -185,6 +242,108 @@ def home():
         categories=categories,
         selected_category=category,
         search=search,
+    )
+
+
+@main_bp.get("/products/<string:product_id>")
+def product_detail(product_id):
+    try:
+        response = (
+            _public_supabase_client()
+            .table("products")
+            .select("id,name,price,sale_price,thumbnail_url,categories(name)")
+            .eq("id", product_id)
+            .eq("is_active", True)
+            .limit(1)
+            .execute()
+        )
+        products = response.data
+        if not isinstance(products, list) or not all(
+            isinstance(product, dict) and product.get("id") is not None
+            for product in products
+        ):
+            raise ValueError("Supabase 상품 응답이 예상한 목록 형식이 아닙니다.")
+        product = products[0] if products else None
+        if product is None:
+            colors = []
+        else:
+            option_response = (
+                _public_supabase_client()
+                .table("product_options")
+                .select("color")
+                .eq("product_id", product_id)
+                .execute()
+            )
+            option_rows = option_response.data
+            if not isinstance(option_rows, list) or not all(
+                isinstance(option, dict) for option in option_rows
+            ):
+                raise ValueError("Supabase 상품 색상 응답이 예상한 목록 형식이 아닙니다.")
+            colors = list(
+                dict.fromkeys(
+                    option["color"]
+                    for option in option_rows
+                    if isinstance(option.get("color"), str) and option["color"]
+                )
+            )
+    except Exception as error:
+        current_app.logger.exception("Supabase 상품 상세 조회에 실패했습니다.")
+        abort(503, description="상품 정보를 불러오지 못했습니다.")
+
+    if product is None:
+        abort(404)
+
+    return render_template(
+        "product_detail.html",
+        product=product,
+        colors=colors,
+        category=_category_name(product),
+    )
+
+
+@main_bp.get("/api/products/<string:product_id>/sizes")
+def product_sizes(product_id):
+    color = request.args.get("color", "").strip()
+    if not color:
+        abort(400, description="색상을 선택해 주세요.")
+    try:
+        response = (
+            _public_supabase_client()
+            .table("product_options")
+            .select("size,stock,additional_price")
+            .eq("product_id", product_id)
+            .eq("color", color)
+            .order("size")
+            .execute()
+        )
+        rows = response.data
+        if not isinstance(rows, list) or not all(
+            isinstance(option, dict)
+            and isinstance(option.get("size"), str)
+            and isinstance(option.get("stock"), int)
+            and not isinstance(option.get("stock"), bool)
+            and (
+                option.get("additional_price") is None
+                or (
+                    isinstance(option.get("additional_price"), int)
+                    and not isinstance(option.get("additional_price"), bool)
+                )
+            )
+            for option in rows
+        ):
+            raise ValueError("Supabase 상품 사이즈 응답이 예상한 형식이 아닙니다.")
+    except Exception:
+        current_app.logger.exception("Supabase 상품 사이즈 조회에 실패했습니다.")
+        abort(503, description="상품 사이즈를 불러오지 못했습니다.")
+    return jsonify(
+        [
+            {
+                "size": option["size"],
+                "stock": max(0, option["stock"]),
+                "additional_price": option.get("additional_price") or 0,
+            }
+            for option in rows
+        ]
     )
 
 
@@ -223,9 +382,55 @@ def add_product_to_cart(product_id):
     if not rows:
         abort(404)
 
+    color = request.form.get("color", "").strip()
+    size = request.form.get("size", "").strip()
+    try:
+        quantity = int(request.form.get("quantity", "1"))
+    except ValueError:
+        abort(400, description="수량을 확인해 주세요.")
+    if quantity < 1 or quantity > 10:
+        abort(400, description="수량은 1개 이상 10개 이하로 선택해 주세요.")
+
+    if color or size:
+        if not color or not size:
+            abort(400, description="색상과 사이즈를 모두 선택해 주세요.")
+        try:
+            option_response = (
+                _public_supabase_client()
+                .table("product_options")
+                .select("stock")
+                .eq("product_id", product_id)
+                .eq("color", color)
+                .eq("size", size)
+                .limit(1)
+                .execute()
+            )
+            options = option_response.data
+            if not isinstance(options, list) or not all(
+                isinstance(option, dict)
+                and isinstance(option.get("stock"), int)
+                and not isinstance(option.get("stock"), bool)
+                for option in options
+            ):
+                raise ValueError("Supabase 상품 옵션 응답이 예상한 형식이 아닙니다.")
+        except Exception:
+            current_app.logger.exception("Supabase 장바구니 옵션 확인에 실패했습니다.")
+            abort(503, description="상품 재고를 확인하지 못했습니다.")
+        if not options or options[0]["stock"] < quantity:
+            abort(400, description="선택한 상품의 재고가 부족합니다.")
+        stock = options[0]["stock"]
+        key = (
+            f"{PRODUCT_CART_PREFIX}{product_id}|"
+            f"{quote(color, safe='')}|{quote(size, safe='')}"
+        )
+    else:
+        stock = None
+        key = f"{PRODUCT_CART_PREFIX}{product_id}"
+
     cart = session.get("cart", {})
-    key = f"{PRODUCT_CART_PREFIX}{product_id}"
-    cart[key] = min(cart.get(key, 0) + 1, 99)
+    if stock is not None and cart.get(key, 0) + quantity > stock:
+        abort(400, description="장바구니 수량이 선택한 상품의 재고를 초과합니다.")
+    cart[key] = min(cart.get(key, 0) + quantity, 99)
     session["cart"] = cart
     return redirect(url_for("main.view_cart"))
 

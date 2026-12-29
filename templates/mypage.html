@@ -48,26 +48,39 @@
       </form>
 
       {% if password_change_available %}
-      <section class="mt-5 pt-4 border-top" style="max-width: 640px;">
-        <h2 class="h4 mb-3">비밀번호 변경</h2>
-        <form method="post" action="{{ url_for('auth.change_password') }}" class="row g-3">
-          <div class="col-12">
-            <label for="current-password" class="form-label">현재 비밀번호</label>
-            <input class="form-control" id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+      <div class="mt-4">
+        <button class="btn btn-outline-dark" type="button" data-bs-toggle="modal" data-bs-target="#change-password-modal">비밀번호 변경</button>
+      </div>
+      <div class="modal fade" id="change-password-modal" tabindex="-1" aria-labelledby="change-password-modal-title" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+          <div class="modal-content">
+            <form method="post" action="{{ url_for('auth.change_password') }}">
+              <div class="modal-header">
+                <h2 class="modal-title fs-5" id="change-password-modal-title">비밀번호 변경</h2>
+                <button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="닫기"></button>
+              </div>
+              <div class="modal-body">
+                <div class="mb-3">
+                  <label for="current-password" class="form-label">현재 비밀번호</label>
+                  <input class="form-control" id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+                </div>
+                <div class="mb-3">
+                  <label for="new-password" class="form-label">새 비밀번호</label>
+                  <input class="form-control" id="new-password" name="new_password" type="password" autocomplete="new-password" required>
+                </div>
+                <div>
+                  <label for="password-confirm" class="form-label">새 비밀번호 확인</label>
+                  <input class="form-control" id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" required>
+                </div>
+              </div>
+              <div class="modal-footer">
+                <button class="btn btn-outline-secondary" type="button" data-bs-dismiss="modal">취소</button>
+                <button class="btn btn-dark" type="submit">변경하기</button>
+              </div>
+            </form>
           </div>
-          <div class="col-12">
-            <label for="new-password" class="form-label">새 비밀번호</label>
-            <input class="form-control" id="new-password" name="new_password" type="password" autocomplete="new-password" required>
-          </div>
-          <div class="col-12">
-            <label for="password-confirm" class="form-label">새 비밀번호 확인</label>
-            <input class="form-control" id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" required>
-          </div>
-          <div class="col-12">
-            <button class="btn btn-dark" type="submit">비밀번호 변경</button>
-          </div>
-        </form>
-      </section>
+        </div>
+      </div>
       {% endif %}
     </div>
     <div class="tab-pane fade" id="orders-pane" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
@@ -78,4 +91,12 @@
     </div>
   </div>
 </section>
+{% if password_change_available and password_change_modal_open %}
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    const modal = document.getElementById("change-password-modal");
+    if (modal) bootstrap.Modal.getOrCreateInstance(modal).show();
+  });
+</script>
+{% endif %}
 {% endblock %}

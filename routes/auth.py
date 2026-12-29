@@ -613,6 +613,14 @@ def _load_user_profile():
 def mypage():
     error, message = _messages()
     password_change_available = False
+    password_change_modal_open = request.args.get("error") in {
+        "password_change_current_required",
+        "password_change_current_invalid",
+        "password_change_same",
+        "password_change_failed",
+        "reset_required",
+        "password_mismatch",
+    }
     try:
         password_change_available = _current_user_has_email_password()
     except Exception:
@@ -680,6 +688,7 @@ def mypage():
         email=email,
         phone=phone,
         password_change_available=password_change_available,
+        password_change_modal_open=password_change_modal_open,
     )
 
 
@@ -719,7 +728,9 @@ def change_password():
         return _error_redirect("auth.mypage", "password_change_failed")
 
     verified_user = getattr(verified, "user", None)
-    if str(_user_value(verified_user, "id")) != str(session["user_id"]):
+    if not verified_user or str(_user_value(verified_user, "id")) != str(
+        session["user_id"]
+    ):
         return _error_redirect("auth.mypage", "password_change_current_invalid")
 
     try:
