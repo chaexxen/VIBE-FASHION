@@ -1,10 +1,15 @@
 import os
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app import create_app
-from routes.auth import _FlaskSessionStorage, _supabase_client
+from routes.auth import (
+    _FlaskSessionStorage,
+    _supabase_client,
+    get_user_supabase_client,
+)
 from supabase_auth.errors import AuthApiError
 
 
@@ -21,6 +26,13 @@ class AuthRoutesTest(unittest.TestCase):
         query.eq.return_value = query
         query.limit.return_value = query
         query.execute.return_value.data = []
+
+    def auth_session(self, access_token="access-token", refresh_token="refresh-token"):
+        return SimpleNamespace(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_at=time.time() + 3600,
+        )
 
     @patch.dict(
         os.environ,
@@ -139,9 +151,230 @@ class AuthRoutesTest(unittest.TestCase):
         {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
     )
     @patch("routes.auth.create_client")
+    def test_invalid_login_credentials_show_specific_message(self, create_client):
+        create_client.return_value.auth.sign_in_with_password.side_effect = AuthApiError(
+            "Invalid login credentials", 400, "invalid_credentials"
+        )
+
+        response = self.client.post(
+            "/auth/login", data={"email": "member@example.test", "password": "wrong"}
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?error=invalid_credentials"
+        )
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("이메일 또는 비밀번호가 올바르지 않습니다", page.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_login_stores_tokens_server_side_and_sets_secure_session_cookie(
+        self, create_client
+    ):
+        create_client.return_value.auth.sign_in_with_password.return_value = (
+            SimpleNamespace(
+                user=SimpleNamespace(id="user-123", email="member@example.test"),
+                session=self.auth_session("private-access", "private-refresh"),
+            )
+        )
+        self.app.config["SESSION_COOKIE_SECURE"] = True
+
+        response = self.client.post(
+            "/auth/login",
+            data={"email": "member@example.test", "password": "secret"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        cookie = response.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        self.assertIn("Secure", cookie)
+        self.assertNotIn("private-access", cookie)
+        self.assertNotIn("private-refresh", cookie)
+        with self.client.session_transaction() as flask_session:
+            self.assertEqual(flask_session["supabase_access_token"], "private-access")
+            self.assertEqual(flask_session["supabase_refresh_token"], "private-refresh")
+
+    @patch.dict(os.environ, {"SUPABASE_URL": "", "SUPABASE_PUBLISHABLE_KEY": ""})
+    def test_missing_azure_supabase_settings_show_configuration_message(self):
+        response = self.client.post(
+            "/auth/login",
+            data={"email": "member@example.test", "password": "secret"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            "/auth/login?error=login_configuration_error",
+        )
+
+    def test_flask_secret_key_environment_name_is_supported(self):
+        with patch.dict(
+            os.environ, {"SECRET_KEY": "", "FLASK_SECRET_KEY": "stable-test-secret"}
+        ):
+            app = create_app()
+
+        self.assertEqual(app.config["SECRET_KEY"], "stable-test-secret")
+
+    def test_https_site_enables_secure_session_cookie(self):
+        with patch.dict(os.environ, {"SITE_URL": "https://shop.example.test"}):
+            app = create_app()
+
+        self.assertTrue(app.config["SESSION_COOKIE_SECURE"])
+        self.assertTrue(app.config["SESSION_COOKIE_HTTPONLY"])
+        self.assertEqual(app.config["SESSION_COOKIE_SAMESITE"], "Lax")
+
+    @patch.dict(
+        os.environ,
+        {
+            "SUPABASE_URL": "https://example.test",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
+            "SITE_URL": "https://shop.example.test/",
+        },
+    )
+    @patch("routes.auth.create_client")
+    def test_microsoft_route_redirects_to_supabase_azure_oauth_url(
+        self, create_client
+    ):
+        create_client.return_value.auth.sign_in_with_oauth.return_value = (
+            SimpleNamespace(url="https://example.test/auth/v1/authorize?provider=azure")
+        )
+
+        response = self.client.get("/auth/microsoft")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            "https://example.test/auth/v1/authorize?provider=azure",
+        )
+        create_client.return_value.auth.sign_in_with_oauth.assert_called_once_with(
+            {
+                "provider": "azure",
+                "options": {
+                    "redirect_to": "https://shop.example.test/auth/callback",
+                    "scopes": "email",
+                },
+            }
+        )
+
+    @patch.dict(
+        os.environ,
+        {
+            "SUPABASE_URL": "https://example.test",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
+            "SITE_URL": "https://shop.example.test/",
+        },
+    )
+    @patch("routes.auth.create_client")
+    def test_kakao_route_redirects_to_supabase_kakao_oauth_url(self, create_client):
+        create_client.return_value.auth.sign_in_with_oauth.return_value = (
+            SimpleNamespace(url="https://example.test/auth/v1/authorize?provider=kakao")
+        )
+
+        response = self.client.get("/auth/kakao")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"],
+            "https://example.test/auth/v1/authorize?provider=kakao",
+        )
+        create_client.return_value.auth.sign_in_with_oauth.assert_called_once_with(
+            {
+                "provider": "kakao",
+                "options": {
+                    "redirect_to": "https://shop.example.test/auth/callback",
+                },
+            }
+        )
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_oauth_callback_exchanges_code_and_saves_user_session(self, create_client):
+        create_client.return_value.auth.exchange_code_for_session.return_value = (
+            SimpleNamespace(
+                user=SimpleNamespace(id="oauth-user", email="member@example.test"),
+                session=self.auth_session(),
+            )
+        )
+
+        response = self.client.get("/auth/callback?code=oauth-auth-code")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/mypage")
+        create_client.return_value.auth.exchange_code_for_session.assert_called_once_with(
+            {"auth_code": "oauth-auth-code"}
+        )
+        with self.client.session_transaction() as flask_session:
+            self.assertEqual(flask_session["user_id"], "oauth-user")
+            self.assertEqual(flask_session["user_email"], "member@example.test")
+
+    def test_oauth_callback_without_code_redirects_to_callback_error(self):
+        response = self.client.get("/auth/callback")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/auth/login?error=callback_failed")
+
+    def test_oauth_callback_provider_error_redirects_and_discards_error_fragment(self):
+        response = self.client.get(
+            "/auth/callback?error=server_error&error_code=unexpected_failure"
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?error=callback_failed"
+        )
+        login_page = self.client.get(response.headers["Location"])
+        self.assertIn(
+            "Supabase의 해당 Provider Client ID·Secret과 Redirect URI 설정",
+            login_page.get_data(as_text=True),
+        )
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_logout_signs_out_clears_flask_session_and_redirects_home(
+        self, create_client
+    ):
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "oauth-user"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = "access-token"
+            flask_session["supabase_refresh_token"] = "refresh-token"
+            flask_session["cart"] = {"1": 2}
+
+        response = self.client.get("/auth/logout")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?message=logged_out"
+        )
+        create_client.return_value.auth.set_session.assert_called_once_with(
+            "access-token", "refresh-token"
+        )
+        create_client.return_value.auth.sign_out.assert_called_once_with()
+        with self.client.session_transaction() as flask_session:
+            self.assertNotIn("user_id", flask_session)
+            self.assertNotIn("user_email", flask_session)
+            self.assertNotIn("cart", flask_session)
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
     def test_confirmation_verifies_otp_and_saves_user_in_flask_session(self, create_client):
         create_client.return_value.auth.verify_otp.return_value = SimpleNamespace(
-            user=SimpleNamespace(id="user-123", email="member@example.test")
+            user=SimpleNamespace(id="user-123", email="member@example.test"),
+            session=self.auth_session(),
         )
 
         response = self.client.get(
@@ -178,7 +411,10 @@ class AuthRoutesTest(unittest.TestCase):
 
         response = self.client.post(
             "/auth/confirm",
-            json={"access_token": "confirmed-access-token"},
+            json={
+                "access_token": "confirmed-access-token",
+                "refresh_token": "confirmed-refresh-token",
+            },
         )
 
         self.assertEqual(response.status_code, 200)
@@ -191,6 +427,9 @@ class AuthRoutesTest(unittest.TestCase):
         )
         with self.client.session_transaction() as flask_session:
             self.assertEqual(flask_session["user_id"], "user-456")
+            self.assertEqual(
+                flask_session["supabase_refresh_token"], "confirmed-refresh-token"
+            )
 
     def test_confirmation_without_query_token_renders_fragment_handler(self):
         response = self.client.get("/auth/confirm")
@@ -212,7 +451,8 @@ class AuthRoutesTest(unittest.TestCase):
                 "stored-verifier",
             )
             return SimpleNamespace(
-                user=SimpleNamespace(id="user-789", email="member@example.test")
+                user=SimpleNamespace(id="user-789", email="member@example.test"),
+                session=self.auth_session(),
             )
 
         create_client.return_value.auth.exchange_code_for_session.side_effect = (
@@ -350,6 +590,148 @@ class AuthRoutesTest(unittest.TestCase):
             response.headers["Location"], "/auth/login?error=login_required"
         )
 
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_expired_session_refresh_updates_server_tokens_and_jwt_header(
+        self, create_client
+    ):
+        refreshed = self.auth_session("new-access-token", "new-refresh-token")
+        create_client.return_value.auth.refresh_session.return_value = SimpleNamespace(
+            session=refreshed
+        )
+
+        with self.app.test_request_context("/mypage"):
+            from flask import session as flask_session
+
+            flask_session["user_id"] = "user-123"
+            flask_session["supabase_access_token"] = "old-access-token"
+            flask_session["supabase_refresh_token"] = "old-refresh-token"
+            flask_session["supabase_expires_at"] = 0
+
+            client = get_user_supabase_client()
+
+            self.assertEqual(
+                flask_session["supabase_access_token"], "new-access-token"
+            )
+            self.assertEqual(
+                flask_session["supabase_refresh_token"], "new-refresh-token"
+            )
+
+        create_client.return_value.auth.refresh_session.assert_called_once_with(
+            "old-refresh-token"
+        )
+        client.postgrest.auth.assert_called_once_with("new-access-token")
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_each_user_request_gets_an_isolated_jwt_client(self, create_client):
+        first_client = MagicMock()
+        second_client = MagicMock()
+        create_client.side_effect = [first_client, second_client]
+        expiry = time.time() + 3600
+
+        for user_id, access_token in (
+            ("user-1", "user-one-access"),
+            ("user-2", "user-two-access"),
+        ):
+            with self.app.test_request_context("/mypage"):
+                from flask import session as flask_session
+
+                flask_session["user_id"] = user_id
+                flask_session["supabase_access_token"] = access_token
+                flask_session["supabase_refresh_token"] = "refresh-token"
+                flask_session["supabase_expires_at"] = expiry
+                get_user_supabase_client()
+
+        self.assertEqual(create_client.call_count, 2)
+        first_client.postgrest.auth.assert_called_once_with("user-one-access")
+        second_client.postgrest.auth.assert_called_once_with("user-two-access")
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_refresh_failure_clears_session_and_requires_login(self, create_client):
+        create_client.return_value.auth.refresh_session.side_effect = RuntimeError(
+            "refresh failed"
+        )
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = "expired-access-token"
+            flask_session["supabase_refresh_token"] = "invalid-refresh-token"
+            flask_session["supabase_expires_at"] = 0
+
+        response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/auth/login?error=login_required"
+        )
+        login_page = self.client.get(response.headers["Location"])
+        self.assertIn("다시 로그인해 주세요", login_page.get_data(as_text=True))
+        with self.client.session_transaction() as flask_session:
+            self.assertNotIn("user_id", flask_session)
+            self.assertNotIn("supabase_refresh_token", flask_session)
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_mypage_shows_shopping_sections_and_empty_states(self, create_client):
+        auth_session = self.auth_session()
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        for section in ("최근 기록", "구매내역", "포인트", "쿠폰"):
+            self.assertIn(section, html)
+        self.assertIn("member@example.test님, 반가워요.", html)
+        self.assertIn("최근 주문내역", html)
+        self.assertIn("입금대기", html)
+        self.assertIn("배송완료", html)
+        self.assertIn("교환 신청", html)
+        self.assertIn("아직 구매내역이 없습니다.", html)
+        self.assertIn("포인트 내역이 없습니다.", html)
+        self.assertIn("보유한 쿠폰이 없습니다.", html)
+
+    def test_login_page_has_microsoft_oauth_link(self):
+        response = self.client.get("/auth/login")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('href="/auth/microsoft">Microsoft 계정으로 로그인</a>', html)
+        self.assertIn('href="/auth/kakao"', html)
+        self.assertIn("bi bi-chat-fill", html)
+        self.assertIn("background-color: #FEE500; border-color: #FEE500; color: #000;", html)
+        self.assertIn("카카오로 로그인", html)
+        self.assertIn("history.replaceState", html)
+
+    def test_signup_page_has_microsoft_oauth_link(self):
+        response = self.client.get("/auth/signup")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('href="/auth/microsoft">Microsoft로 가입 또는 로그인</a>', html)
+        self.assertIn('href="/auth/kakao"', html)
+        self.assertIn("bi bi-chat-fill", html)
+        self.assertIn("카카오로 가입 또는 로그인", html)
+
     @patch("routes.main.create_client")
     def test_signup_link_is_shown_next_to_cart_in_header(self, create_client):
         self.mock_empty_products(create_client)
@@ -360,6 +742,7 @@ class AuthRoutesTest(unittest.TestCase):
         cart_position = html.index('class="cart-link"')
         signup_position = html.index('class="signup-link"')
         self.assertLess(cart_position, signup_position)
+        self.assertIn('href="/auth/login">로그인</a>', html)
         self.assertIn('href="/auth/signup">회원가입</a>', html)
 
     @patch("routes.main.create_client")
@@ -373,6 +756,7 @@ class AuthRoutesTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
         self.assertIn('href="/mypage">마이페이지</a>', html)
+        self.assertIn('href="/auth/logout">로그아웃</a>', html)
         self.assertNotIn('href="/auth/signup">회원가입</a>', html)
 
     @patch.dict(

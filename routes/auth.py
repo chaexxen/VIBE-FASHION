@@ -1,9 +1,11 @@
 import os
+import time
 from functools import wraps
 
 from flask import (
     Blueprint,
     current_app,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -37,8 +39,11 @@ ERROR_MESSAGES = {
     "credentials_required": "이메일과 비밀번호를 입력해 주세요.",
     "email_not_confirmed": "이메일 인증을 완료한 후 로그인해 주세요.",
     "invalid_credentials": "이메일 또는 비밀번호가 올바르지 않습니다.",
-    "login_required": "로그인 후 이용할 수 있습니다.",
+    "login_required": "로그인 세션이 만료되었습니다. 다시 로그인해 주세요.",
     "login_failed": "로그인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+    "login_configuration_error": "서버의 Supabase 설정이 누락되었습니다. 사이트 관리자에게 문의해 주세요.",
+    "login_rate_limited": "로그인 요청이 너무 많습니다. 잠시 기다렸다가 다시 시도해 주세요.",
+    "callback_failed": "소셜 로그인 인증에 실패했습니다. Supabase의 해당 Provider Client ID·Secret과 Redirect URI 설정을 확인해 주세요.",
     "signup_required": "이메일과 비밀번호를 입력해 주세요.",
     "password_mismatch": "비밀번호가 서로 일치하지 않습니다.",
     "signup_failed": "회원가입 중 오류가 발생했습니다. 입력 정보를 확인해 주세요.",
@@ -54,6 +59,7 @@ ERROR_MESSAGES = {
 }
 
 SUCCESS_MESSAGES = {
+    "logged_out": "로그아웃되었습니다. 다시 이용하려면 로그인해 주세요.",
     "email_confirmed": "이메일 인증이 완료되었습니다.",
     "password_reset_sent": "비밀번호 재설정 메일을 보냈습니다. 메일함을 확인해 주세요.",
     "password_updated": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
@@ -62,8 +68,8 @@ SUCCESS_MESSAGES = {
 
 
 def _supabase_client():
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
     if not supabase_url or not supabase_key:
         raise ValueError("SUPABASE_URL 및 SUPABASE_PUBLISHABLE_KEY가 필요합니다.")
     return create_client(
@@ -85,6 +91,73 @@ def _user_value(user, key):
     if isinstance(user, dict):
         return user.get(key)
     return getattr(user, key, None)
+
+
+def _session_value(auth_session, key):
+    if isinstance(auth_session, dict):
+        return auth_session.get(key)
+    return getattr(auth_session, key, None)
+
+
+def _save_auth_tokens(auth_session):
+    access_token = _session_value(auth_session, "access_token")
+    refresh_token = _session_value(auth_session, "refresh_token")
+    if not access_token or not refresh_token:
+        return False
+
+    expires_at = _session_value(auth_session, "expires_at")
+    if expires_at is None:
+        expires_in = _session_value(auth_session, "expires_in")
+        expires_at = time.time() + expires_in if expires_in else 0
+    session["supabase_access_token"] = access_token
+    session["supabase_refresh_token"] = refresh_token
+    session["supabase_expires_at"] = expires_at
+    return True
+
+
+def _save_user_session(user, auth_session):
+    user_id = _user_value(user, "id") if user else None
+    if not user_id:
+        return False
+    if not _session_value(auth_session, "access_token") or not _session_value(
+        auth_session, "refresh_token"
+    ):
+        return False
+
+    current_app.session_interface.regenerate(session)
+    session.clear()
+    session["user_id"] = user_id
+    session["user_email"] = _user_value(user, "email")
+    return _save_auth_tokens(auth_session)
+
+
+def get_user_supabase_client():
+    """사용자 JWT가 포함된 요청 단위 Supabase 클라이언트를 반환합니다."""
+    cached_client = getattr(g, "user_supabase_client", None)
+    if cached_client is not None:
+        return cached_client
+
+    access_token = session.get("supabase_access_token")
+    refresh_token = session.get("supabase_refresh_token")
+    if not session.get("user_id") or not access_token or not refresh_token:
+        raise ValueError("유효한 로그인 세션이 없습니다.")
+
+    client = _supabase_client()
+    expires_at = session.get("supabase_expires_at", 0)
+    try:
+        expires_at = float(expires_at or 0)
+    except (TypeError, ValueError):
+        expires_at = 0
+    if expires_at <= time.time() + 60:
+        response = client.auth.refresh_session(refresh_token)
+        auth_session = getattr(response, "session", None)
+        if not auth_session or not _save_auth_tokens(auth_session):
+            raise ValueError("Supabase 세션을 갱신하지 못했습니다.")
+        access_token = _session_value(auth_session, "access_token")
+
+    client.postgrest.auth(access_token)
+    g.user_supabase_client = client
+    return client
 
 
 def _error_redirect(endpoint, code, **values):
@@ -110,10 +183,31 @@ def _signup_error_code(exc):
     return "signup_failed"
 
 
+def _login_error_code(exc):
+    status = getattr(exc, "status", None)
+    code = str(getattr(exc, "code", "") or "").lower()
+    message = str(exc).lower()
+    if "email not confirmed" in message or "email_not_confirmed" in code:
+        return "email_not_confirmed"
+    if code == "invalid_credentials" or "invalid login credentials" in message:
+        return "invalid_credentials"
+    if status == 429 or "too many requests" in message:
+        return "login_rate_limited"
+    if "supabase_url" in message.lower() or "supabase_publishable_key" in message.lower():
+        return "login_configuration_error"
+    return "login_failed"
+
+
 def login_required(view):
     @wraps(view)
     def wrapped_view(*args, **kwargs):
         if not session.get("user_id"):
+            return redirect(url_for("auth.login", error="login_required"))
+        try:
+            get_user_supabase_client()
+        except Exception:
+            current_app.logger.warning("Supabase 로그인 세션을 갱신하지 못했습니다.")
+            session.clear()
             return redirect(url_for("auth.login", error="login_required"))
         return view(*args, **kwargs)
 
@@ -145,15 +239,84 @@ def login():
             ):
                 return _error_redirect("auth.login", "email_not_confirmed")
             return _error_redirect("auth.login", "invalid_credentials")
-
-        session["user_id"] = user_id
-        session["user_email"] = _user_value(user, "email")
+        if not _save_user_session(user, auth_session):
+            return _error_redirect("auth.login", "login_failed")
         return redirect(url_for("auth.mypage"))
     except Exception as exc:
-        if "email not confirmed" in str(exc).lower() or "email_not_confirmed" in str(exc).lower():
-            return _error_redirect("auth.login", "email_not_confirmed")
-        current_app.logger.exception("Supabase 로그인이 실패했습니다.")
+        current_app.logger.warning("Supabase 로그인이 실패했습니다.")
+        return _error_redirect("auth.login", _login_error_code(exc))
+
+
+@auth_bp.get("/auth/microsoft")
+def microsoft_login():
+    try:
+        response = _supabase_client().auth.sign_in_with_oauth(
+            {
+                "provider": "azure",
+                "options": {
+                    "redirect_to": f"{_site_url()}/auth/callback",
+                    "scopes": "email",
+                },
+            }
+        )
+        return redirect(response.url)
+    except Exception:
+        current_app.logger.warning("Supabase Microsoft 로그인을 시작하지 못했습니다.")
         return _error_redirect("auth.login", "login_failed")
+
+
+@auth_bp.get("/auth/kakao")
+def kakao_login():
+    try:
+        response = _supabase_client().auth.sign_in_with_oauth(
+            {
+                "provider": "kakao",
+                "options": {
+                    "redirect_to": f"{_site_url()}/auth/callback",
+                },
+            }
+        )
+        return redirect(response.url)
+    except Exception:
+        current_app.logger.warning("Supabase 카카오 로그인을 시작하지 못했습니다.")
+        return _error_redirect("auth.login", "login_failed")
+
+
+@auth_bp.get("/auth/callback")
+def oauth_callback():
+    code = request.args.get("code", "").strip()
+    provider_error = request.args.get("error")
+    if not code or provider_error:
+        if provider_error:
+            current_app.logger.warning("Supabase OAuth provider returned an error.")
+        return _error_redirect("auth.login", "callback_failed")
+
+    try:
+        response = _supabase_client().auth.exchange_code_for_session(
+            {"auth_code": code}
+        )
+        user = getattr(response, "user", None)
+        if not _save_user_session(user, getattr(response, "session", None)):
+            return _error_redirect("auth.login", "callback_failed")
+        return redirect(url_for("auth.mypage"))
+    except Exception:
+        current_app.logger.warning("Supabase 소셜 로그인 콜백을 처리하지 못했습니다.")
+        return _error_redirect("auth.login", "callback_failed")
+
+
+@auth_bp.get("/auth/logout")
+def logout():
+    try:
+        access_token = session.get("supabase_access_token")
+        refresh_token = session.get("supabase_refresh_token")
+        if access_token and refresh_token:
+            client = _supabase_client()
+            client.auth.set_session(access_token, refresh_token)
+            client.auth.sign_out()
+    except Exception:
+        current_app.logger.warning("Supabase 로그아웃 처리 중 오류가 발생했습니다.")
+    session.clear()
+    return redirect(url_for("auth.login", message="logged_out"))
 
 
 @auth_bp.route("/auth/signup", methods=["GET", "POST"])
@@ -184,7 +347,7 @@ def signup():
             url_for("auth.signup_complete", message="signup_email_sent")
         )
     except Exception as exc:
-        current_app.logger.exception("Supabase 회원가입이 실패했습니다.")
+        current_app.logger.warning("Supabase 회원가입이 실패했습니다.")
         return _error_redirect("auth.signup", _signup_error_code(exc))
 
 
@@ -205,25 +368,35 @@ def confirm_email():
             if isinstance(payload, dict)
             else ""
         )
-        if not access_token:
+        refresh_token = (
+            payload.get("refresh_token", "").strip()
+            if isinstance(payload, dict)
+            else ""
+        )
+        if not access_token or not refresh_token:
             return jsonify(error="인증 정보를 확인할 수 없습니다."), 400
 
         try:
             response = _supabase_client().auth.get_user(jwt=access_token)
             user = getattr(response, "user", None)
-            user_id = _user_value(user, "id") if user else None
-            if not user_id or not (
+            if not user or not (
                 _user_value(user, "email_confirmed_at")
                 or _user_value(user, "confirmed_at")
             ):
                 return jsonify(error="이메일 인증을 확인할 수 없습니다."), 400
-            session["user_id"] = user_id
-            session["user_email"] = _user_value(user, "email")
+            if not _save_user_session(
+                user,
+                {
+                    "access_token": access_token,
+                    "refresh_token": refresh_token,
+                },
+            ):
+                return jsonify(error="인증 정보를 확인할 수 없습니다."), 400
             return jsonify(
                 redirect_url=url_for("auth.mypage", message="email_confirmed")
             )
         except Exception:
-            current_app.logger.exception("Supabase 이메일 인증 세션 확인이 실패했습니다.")
+            current_app.logger.warning("Supabase 이메일 인증 세션 확인이 실패했습니다.")
             return jsonify(error="인증 링크가 올바르지 않거나 만료되었습니다."), 400
 
     if request.args.get("error"):
@@ -236,14 +409,11 @@ def confirm_email():
                 {"auth_code": code}
             )
             user = getattr(response, "user", None)
-            user_id = _user_value(user, "id") if user else None
-            if not user_id:
+            if not _save_user_session(user, getattr(response, "session", None)):
                 return _error_redirect("auth.login", "invalid_confirmation")
-            session["user_id"] = user_id
-            session["user_email"] = _user_value(user, "email")
             return redirect(url_for("auth.mypage", message="email_confirmed"))
         except Exception:
-            current_app.logger.exception("Supabase PKCE 이메일 인증이 실패했습니다.")
+            current_app.logger.warning("Supabase PKCE 이메일 인증이 실패했습니다.")
             return _error_redirect("auth.login", "invalid_confirmation")
 
     token_hash = request.args.get("token_hash", "").strip()
@@ -258,14 +428,11 @@ def confirm_email():
             {"token_hash": token_hash, "type": "email"}
         )
         user = getattr(response, "user", None)
-        user_id = _user_value(user, "id") if user else None
-        if not user_id:
+        if not _save_user_session(user, getattr(response, "session", None)):
             return _error_redirect("auth.login", "invalid_confirmation")
-        session["user_id"] = user_id
-        session["user_email"] = _user_value(user, "email")
         return redirect(url_for("auth.mypage", message="email_confirmed"))
     except Exception:
-        current_app.logger.exception("Supabase 이메일 인증이 실패했습니다.")
+        current_app.logger.warning("Supabase 이메일 인증이 실패했습니다.")
         return _error_redirect("auth.login", "invalid_confirmation")
 
 
@@ -293,7 +460,7 @@ def forgot_password():
             )
         )
     except Exception:
-        current_app.logger.exception("Supabase 비밀번호 재설정 메일 발송이 실패했습니다.")
+        current_app.logger.warning("Supabase 비밀번호 재설정 메일 발송이 실패했습니다.")
         return _error_redirect("auth.forgot_password", "password_email_failed")
 
 
@@ -325,9 +492,7 @@ def reset_password():
                     access_token = auth_session.access_token
                     refresh_token = auth_session.refresh_token
             except Exception:
-                current_app.logger.exception(
-                    "Supabase PKCE 비밀번호 재설정이 실패했습니다."
-                )
+                current_app.logger.warning("Supabase PKCE 비밀번호 재설정이 실패했습니다.")
                 error = ERROR_MESSAGES["invalid_reset_link"]
         return render_template(
             "auth/reset_password.html",
@@ -383,7 +548,7 @@ def reset_password():
             url_for("auth.login", message="password_updated")
         )
     except Exception:
-        current_app.logger.exception("Supabase 비밀번호 변경이 실패했습니다.")
+        current_app.logger.warning("Supabase 비밀번호 변경이 실패했습니다.")
         return _error_redirect("auth.login", "password_reset_failed")
 
 
