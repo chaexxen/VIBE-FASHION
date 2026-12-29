@@ -693,8 +693,13 @@ class AuthRoutesTest(unittest.TestCase):
         {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
     )
     @patch("routes.auth.create_client")
-    def test_mypage_shows_profile_and_three_bootstrap_tabs(self, create_client):
+    def test_mypage_shows_profile_and_password_form_for_email_user(self, create_client):
         auth_session = self.auth_session()
+        create_client.return_value.auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123",
+            app_metadata={"provider": "email", "providers": ["email"]},
+            identities=[],
+        )
         profile = {
             "id": "user-123",
             "full_name": "회원 이름",
@@ -720,9 +725,20 @@ class AuthRoutesTest(unittest.TestCase):
         for tab in ("내 정보", "주문 내역", "환불 내역"):
             self.assertIn(tab, html)
         self.assertIn('data-bs-toggle="tab"', html)
+        self.assertNotIn("회원 정보 수정", html)
+        self.assertIn('id="profile-pane"', html)
+        self.assertIn("<dd class=\"col-sm-9\">회원 이름</dd>", html)
+        self.assertIn("<dd class=\"col-sm-9\">profile@example.test</dd>", html)
+        self.assertIn("<dd class=\"col-sm-9 mb-0\">010-1234-5678</dd>", html)
         self.assertIn('value="회원 이름"', html)
         self.assertIn('value="profile@example.test"', html)
         self.assertIn('value="010-1234-5678"', html)
+        self.assertIn("비밀번호 변경", html)
+        self.assertIn('name="current_password"', html)
+        self.assertIn('name="new_password"', html)
+        self.assertIn('name="password_confirm"', html)
+        self.assertIn('action="/mypage/change-password"', html)
+        self.assertIn("class=\"form-control\"", html)
         self.assertIn("아직 주문 내역이 없습니다.", html)
         self.assertIn("아직 환불 내역이 없습니다.", html)
         self.assertNotIn("실습이 진행되며", html)
@@ -735,8 +751,46 @@ class AuthRoutesTest(unittest.TestCase):
         {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
     )
     @patch("routes.auth.create_client")
+    def test_mypage_hides_password_form_for_social_only_user(self, create_client):
+        auth_session = self.auth_session()
+        create_client.return_value.auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123",
+            app_metadata={"provider": "azure", "providers": ["azure"]},
+            identities=[SimpleNamespace(provider="azure")],
+        )
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = [
+            {"id": "user-123", "full_name": "회원 이름", "email": "member@example.test"}
+        ]
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertNotIn("비밀번호 변경", html)
+        self.assertNotIn('name="current_password"', html)
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
     def test_mypage_updates_name_and_phone_with_user_client(self, create_client):
         auth_session = self.auth_session()
+        create_client.return_value.auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123",
+            app_metadata={"provider": "email", "providers": ["email"]},
+            identities=[],
+        )
         old_profile = {
             "id": "user-123",
             "full_name": "기존 이름",
@@ -779,6 +833,149 @@ class AuthRoutesTest(unittest.TestCase):
         query.eq.assert_any_call("id", "user-123")
         page = self.client.get(response.headers["Location"])
         self.assertIn('value="새 이름"', page.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {
+            "SUPABASE_URL": "https://example.test",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
+            "SUPABASE_SECRET_KEY": "server-only-test-key",
+        },
+    )
+    @patch("routes.auth.create_client")
+    def test_change_password_verifies_current_password_and_updates_user_by_id(
+        self, create_client
+    ):
+        auth_session = self.auth_session()
+        auth = create_client.return_value.auth
+        auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123",
+            app_metadata={"provider": "email", "providers": ["email"]},
+            identities=[],
+        )
+        auth.sign_in_with_password.return_value.user = SimpleNamespace(id="user-123")
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.post(
+            "/mypage/change-password",
+            data={
+                "current_password": "old-secret",
+                "new_password": "new-secret",
+                "password_confirm": "new-secret",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/mypage?message=password_changed")
+        auth.sign_in_with_password.assert_called_once_with(
+            {"email": "member@example.test", "password": "old-secret"}
+        )
+        auth.admin.update_user_by_id.assert_called_once_with(
+            "user-123", {"password": "new-secret"}
+        )
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("비밀번호가 변경되었습니다", page.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {
+            "SUPABASE_URL": "https://example.test",
+            "SUPABASE_PUBLISHABLE_KEY": "test-key",
+            "SUPABASE_SECRET_KEY": "server-only-test-key",
+        },
+    )
+    @patch("routes.auth.create_client")
+    def test_change_password_shows_current_password_error(self, create_client):
+        auth_session = self.auth_session()
+        auth = create_client.return_value.auth
+        auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123", app_metadata={"provider": "email"}
+        )
+        auth.sign_in_with_password.side_effect = AuthApiError(
+            "Invalid login credentials", 400, "invalid_credentials"
+        )
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = [
+            {"id": "user-123", "full_name": "회원 이름", "email": "member@example.test"}
+        ]
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.post(
+            "/mypage/change-password",
+            data={
+                "current_password": "wrong-secret",
+                "new_password": "new-secret",
+                "password_confirm": "new-secret",
+            },
+        )
+
+        self.assertEqual(
+            response.headers["Location"],
+            "/mypage?error=password_change_current_invalid",
+        )
+        auth.admin.update_user_by_id.assert_not_called()
+        page = self.client.get(response.headers["Location"])
+        self.assertIn("현재 비밀번호가 일치하지 않습니다", page.get_data(as_text=True))
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_change_password_rejects_same_password_before_authentication(
+        self, create_client
+    ):
+        auth_session = self.auth_session()
+        auth = create_client.return_value.auth
+        auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123", app_metadata={"provider": "email"}
+        )
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = [
+            {"id": "user-123", "full_name": "회원 이름", "email": "member@example.test"}
+        ]
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.post(
+            "/mypage/change-password",
+            data={
+                "current_password": "same-secret",
+                "new_password": "same-secret",
+                "password_confirm": "same-secret",
+            },
+        )
+
+        self.assertEqual(
+            response.headers["Location"], "/mypage?error=password_change_same"
+        )
+        auth.sign_in_with_password.assert_not_called()
+        auth.admin.update_user_by_id.assert_not_called()
+        page = self.client.get(response.headers["Location"])
+        self.assertIn(
+            "새로운 비밀번호가 현재 비밀번호와 동일합니다",
+            page.get_data(as_text=True),
+        )
 
     def test_login_page_has_microsoft_oauth_link(self):
         response = self.client.get("/auth/login")

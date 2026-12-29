@@ -56,6 +56,12 @@ ERROR_MESSAGES = {
     "invalid_reset_link": "비밀번호 재설정 링크가 올바르지 않거나 만료되었습니다.",
     "reset_required": "새 비밀번호를 입력해 주세요.",
     "password_reset_failed": "비밀번호를 변경하지 못했습니다. 재설정 메일을 다시 요청해 주세요.",
+    "password_change_current_required": "현재 비밀번호를 입력해 주세요.",
+    "password_change_current_invalid": "현재 비밀번호가 일치하지 않습니다",
+    "password_change_same": "새로운 비밀번호가 현재 비밀번호와 동일합니다",
+    "password_change_social": "이메일과 비밀번호로 가입한 사용자만 비밀번호를 변경할 수 있습니다.",
+    "password_change_failed": "비밀번호를 변경하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+    "password_auth_check_failed": "로그인 방식을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
 }
 
 SUCCESS_MESSAGES = {
@@ -65,6 +71,7 @@ SUCCESS_MESSAGES = {
     "password_updated": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
     "signup_email_sent": "인증 메일을 보냈습니다.",
     "profile_updated": "회원 정보가 수정되었습니다.",
+    "password_changed": "비밀번호가 변경되었습니다",
 }
 
 
@@ -84,6 +91,18 @@ def _supabase_client():
     )
 
 
+def _supabase_admin_client():
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_SECRET_KEY") or os.getenv(
+        "SUPABASE_SERVICE_ROLE_KEY"
+    )
+    if not supabase_url or not supabase_key:
+        raise ValueError(
+            "SUPABASE_URL 및 SUPABASE_SECRET_KEY 설정이 필요합니다."
+        )
+    return create_client(supabase_url, supabase_key)
+
+
 def _site_url():
     return os.getenv("SITE_URL", "http://localhost:5000").rstrip("/")
 
@@ -98,6 +117,25 @@ def _session_value(auth_session, key):
     if isinstance(auth_session, dict):
         return auth_session.get(key)
     return getattr(auth_session, key, None)
+
+
+def _current_user_has_email_password():
+    response = _supabase_client().auth.get_user(
+        session["supabase_access_token"]
+    )
+    user = _user_value(response, "user")
+    if not user or str(_user_value(user, "id")) != str(session["user_id"]):
+        raise ValueError("인증된 Supabase 사용자를 확인하지 못했습니다.")
+
+    app_metadata = _user_value(user, "app_metadata") or {}
+    providers = app_metadata.get("providers", [])
+    if app_metadata.get("provider") == "email" or (
+        isinstance(providers, list) and "email" in providers
+    ):
+        return True
+
+    identities = _user_value(user, "identities") or []
+    return any(_user_value(identity, "provider") == "email" for identity in identities)
 
 
 def _save_auth_tokens(auth_session):
@@ -574,6 +612,13 @@ def _load_user_profile():
 @login_required
 def mypage():
     error, message = _messages()
+    password_change_available = False
+    try:
+        password_change_available = _current_user_has_email_password()
+    except Exception:
+        current_app.logger.warning("Supabase 로그인 방식을 확인하지 못했습니다.")
+        error = ERROR_MESSAGES["password_auth_check_failed"]
+
     profile = None
     try:
         profile = _load_user_profile()
@@ -634,4 +679,55 @@ def mypage():
         name=name,
         email=email,
         phone=phone,
+        password_change_available=password_change_available,
     )
+
+
+@auth_bp.post("/mypage/change-password")
+@login_required
+def change_password():
+    try:
+        if not _current_user_has_email_password():
+            return _error_redirect("auth.mypage", "password_change_social")
+    except Exception:
+        current_app.logger.warning("Supabase 로그인 방식을 확인하지 못했습니다.")
+        return _error_redirect("auth.mypage", "password_auth_check_failed")
+
+    current_password = request.form.get("current_password", "")
+    new_password = request.form.get("new_password", "")
+    password_confirm = request.form.get("password_confirm", "")
+    if not current_password:
+        return _error_redirect("auth.mypage", "password_change_current_required")
+    if not new_password:
+        return _error_redirect("auth.mypage", "reset_required")
+    if new_password != password_confirm:
+        return _error_redirect("auth.mypage", "password_mismatch")
+    if new_password == current_password:
+        return _error_redirect("auth.mypage", "password_change_same")
+
+    try:
+        verified = _supabase_client().auth.sign_in_with_password(
+            {
+                "email": session.get("user_email", ""),
+                "password": current_password,
+            }
+        )
+    except Exception as exc:
+        if _login_error_code(exc) == "invalid_credentials":
+            return _error_redirect("auth.mypage", "password_change_current_invalid")
+        current_app.logger.warning("현재 비밀번호 검증에 실패했습니다.")
+        return _error_redirect("auth.mypage", "password_change_failed")
+
+    verified_user = getattr(verified, "user", None)
+    if str(_user_value(verified_user, "id")) != str(session["user_id"]):
+        return _error_redirect("auth.mypage", "password_change_current_invalid")
+
+    try:
+        _supabase_admin_client().auth.admin.update_user_by_id(
+            session["user_id"], {"password": new_password}
+        )
+    except Exception:
+        current_app.logger.warning("Supabase 비밀번호 변경이 실패했습니다.")
+        return _error_redirect("auth.mypage", "password_change_failed")
+
+    return redirect(url_for("auth.mypage", message="password_changed"))

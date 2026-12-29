@@ -20,7 +20,16 @@
 
   <div class="tab-content border border-top-0 rounded-bottom p-4" id="mypage-tab-content">
     <div class="tab-pane fade show active" id="profile-pane" role="tabpanel" aria-labelledby="profile-tab" tabindex="0">
-      <form method="post" action="{{ url_for('auth.mypage') }}" class="row g-3" style="max-width: 640px;">
+      <dl class="row mb-0" style="max-width: 640px;">
+        <dt class="col-sm-3">이름</dt>
+        <dd class="col-sm-9">{{ name or "-" }}</dd>
+        <dt class="col-sm-3">이메일</dt>
+        <dd class="col-sm-9">{{ email or "-" }}</dd>
+        <dt class="col-sm-3">전화번호</dt>
+        <dd class="col-sm-9 mb-0">{{ phone or "-" }}</dd>
+      </dl>
+
+      <form method="post" action="{{ url_for('auth.mypage') }}" class="row g-3 mt-3" style="max-width: 640px;">
         <div class="col-12">
           <label for="profile-name" class="form-label">이름</label>
           <input class="form-control" id="profile-name" name="name" type="text" value="{{ name }}" autocomplete="name" required>
@@ -37,6 +46,29 @@
           <button class="btn btn-dark" type="submit">정보 수정</button>
         </div>
       </form>
+
+      {% if password_change_available %}
+      <section class="mt-5 pt-4 border-top" style="max-width: 640px;">
+        <h2 class="h4 mb-3">비밀번호 변경</h2>
+        <form method="post" action="{{ url_for('auth.change_password') }}" class="row g-3">
+          <div class="col-12">
+            <label for="current-password" class="form-label">현재 비밀번호</label>
+            <input class="form-control" id="current-password" name="current_password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="col-12">
+            <label for="new-password" class="form-label">새 비밀번호</label>
+            <input class="form-control" id="new-password" name="new_password" type="password" autocomplete="new-password" required>
+          </div>
+          <div class="col-12">
+            <label for="password-confirm" class="form-label">새 비밀번호 확인</label>
+            <input class="form-control" id="password-confirm" name="password_confirm" type="password" autocomplete="new-password" required>
+          </div>
+          <div class="col-12">
+            <button class="btn btn-dark" type="submit">비밀번호 변경</button>
+          </div>
+        </form>
+      </section>
+      {% endif %}
     </div>
     <div class="tab-pane fade" id="orders-pane" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
       <p class="mb-0">아직 주문 내역이 없습니다.</p>

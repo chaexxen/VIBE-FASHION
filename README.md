@@ -17,7 +17,7 @@ python -m pip install -r requirements.txt
 python app.py
 ```
 
-브라우저에서 `http://127.0.0.1:5000`을 여세요. `.env`의 `SUPABASE_URL`에는 대시보드 주소가 아닌 프로젝트 API URL(`https://<project-ref>.supabase.co`)을 입력하고, `SUPABASE_PUBLISHABLE_KEY`를 설정하세요. `SITE_URL`은 인증 링크에 사용할 앱의 기본 URL이며, 기본값은 `http://localhost:5000`입니다.
+브라우저에서 `http://127.0.0.1:5000`을 여세요. `.env`의 `SUPABASE_URL`에는 대시보드 주소가 아닌 프로젝트 API URL(`https://<project-ref>.supabase.co`)을 입력하고, `SUPABASE_PUBLISHABLE_KEY`를 설정하세요. 마이페이지 비밀번호 변경 기능에는 `SUPABASE_SECRET_KEY`(또는 기존 `SUPABASE_SERVICE_ROLE_KEY`)도 필요합니다. 이 서버 전용 키는 절대 브라우저에 노출하거나 소스 저장소에 커밋하지 마세요. `SITE_URL`은 인증 링크에 사용할 앱의 기본 URL이며, 기본값은 `http://localhost:5000`입니다.
 
 이메일 인증과 소셜 로그인을 위해 Supabase 대시보드의 **Authentication → URL Configuration → Redirect URLs**에 `SITE_URL/auth/confirm`, `SITE_URL/auth/callback`, `SITE_URL/auth/reset-password`를 허용하세요. Microsoft 로그인을 사용하려면 **Authentication → Sign In / Providers → Azure**에서 Microsoft Entra 앱 정보를 설정하고, 로그인 링크는 `/auth/microsoft`를 사용하세요. **Authentication → Email Templates → Confirm signup**에서 확인 링크는 기본 `{{ .ConfirmationURL }}`을 사용하세요.
 
@@ -35,6 +35,7 @@ Azure Portal의 App Service **Settings → Environment variables → App setting
 
 - `SUPABASE_URL`: Supabase 프로젝트 API URL
 - `SUPABASE_PUBLISHABLE_KEY`: Supabase 공개 키
+- `SUPABASE_SECRET_KEY` 또는 `SUPABASE_SERVICE_ROLE_KEY`: 관리자 비밀번호 변경 API용 서버 전용 키. 공개 저장소·브라우저에 노출하지 마세요.
 - `SITE_URL`: 배포된 사이트의 HTTPS 기본 주소(예: `https://<app-name>.azurewebsites.net`)
 - `SECRET_KEY`: 길고 임의인 고정 문자열. 배포 재시작 후에도 Flask 로그인 세션을 유지하려면 반드시 고정값을 설정하세요. 기존 `FLASK_SECRET_KEY` 이름도 지원합니다.
 - `SESSION_FILE_DIR`: 서버 측 파일 세션 저장소 경로. Azure에서는 재시작 후에도 유지되는 영구 경로를 지정하고, 소스 저장소 외부에 두세요. 파일 권한은 앱 실행 계정만 읽고 쓸 수 있도록 제한하세요.
