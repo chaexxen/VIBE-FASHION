@@ -19,6 +19,8 @@ python app.py
 
 브라우저에서 `http://127.0.0.1:5000`을 여세요. `.env`의 `SUPABASE_URL`에는 대시보드 주소가 아닌 프로젝트 API URL(`https://<project-ref>.supabase.co`)을 입력하고, `SUPABASE_PUBLISHABLE_KEY`를 설정하세요. 마이페이지 비밀번호 변경 기능에는 `SUPABASE_SECRET_KEY`(또는 기존 `SUPABASE_SERVICE_ROLE_KEY`)도 필요합니다. 이 서버 전용 키는 절대 브라우저에 노출하거나 소스 저장소에 커밋하지 마세요. `SITE_URL`은 인증 링크에 사용할 앱의 기본 URL이며, 기본값은 `http://localhost:5000`입니다.
 
+로컬에서 데모 주문 row를 만들려면 `.env`에 `FLASK_TESTING=1`을 설정하고 서버를 재시작하세요. 기본값은 비활성화입니다. 로그인한 사용자의 JWT로 `orders`와 `order_items`에 저장하며 주문 상태는 `pending`으로 유지됩니다. 이 경로는 결제를 완료하거나 재고를 차감·장바구니를 비우지 않습니다. 현재 Supabase RLS 및 권한 설정에서 JWT 사용자에게 허용된 동작만 수행하며, `SUPABASE_SECRET_KEY`나 RPC를 사용하지 않습니다.
+
 이메일 인증과 소셜 로그인을 위해 Supabase 대시보드의 **Authentication → URL Configuration → Redirect URLs**에 `SITE_URL/auth/confirm`, `SITE_URL/auth/callback`, `SITE_URL/auth/reset-password`를 허용하세요. Microsoft 로그인을 사용하려면 **Authentication → Sign In / Providers → Azure**에서 Microsoft Entra 앱 정보를 설정하고, 로그인 링크는 `/auth/microsoft`를 사용하세요. **Authentication → Email Templates → Confirm signup**에서 확인 링크는 기본 `{{ .ConfirmationURL }}`을 사용하세요.
 
 ```html

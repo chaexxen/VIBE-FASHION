@@ -220,6 +220,15 @@ class AuthRoutesTest(unittest.TestCase):
 
         self.assertEqual(app.config["SECRET_KEY"], "stable-test-secret")
 
+    def test_testing_mode_requires_explicit_environment_flag(self):
+        with patch.dict(os.environ, {"FLASK_TESTING": "1"}):
+            enabled_app = create_app()
+        with patch.dict(os.environ, {"FLASK_TESTING": ""}):
+            disabled_app = create_app()
+
+        self.assertTrue(enabled_app.config["TESTING"])
+        self.assertFalse(disabled_app.config["TESTING"])
+
     def test_https_site_enables_secure_session_cookie(self):
         with patch.dict(os.environ, {"SITE_URL": "https://shop.example.test"}):
             app = create_app()
@@ -710,7 +719,11 @@ class AuthRoutesTest(unittest.TestCase):
         query.select.return_value = query
         query.eq.return_value = query
         query.limit.return_value = query
-        query.execute.return_value.data = [profile]
+        query.order.return_value = query
+        query.execute.side_effect = [
+            SimpleNamespace(data=[profile]),
+            SimpleNamespace(data=[]),
+        ]
         with self.client.session_transaction() as flask_session:
             flask_session["user_id"] = "user-123"
             flask_session["user_email"] = "member@example.test"
@@ -745,9 +758,14 @@ class AuthRoutesTest(unittest.TestCase):
         self.assertIn("아직 주문 내역이 없습니다.", html)
         self.assertIn("아직 환불 내역이 없습니다.", html)
         self.assertNotIn("실습이 진행되며", html)
-        create_client.return_value.table.assert_called_once_with("profiles")
-        query.select.assert_called_once_with("*")
-        query.eq.assert_called_once_with("id", "user-123")
+        self.assertEqual(
+            [call.args[0] for call in create_client.return_value.table.call_args_list],
+            ["profiles", "orders"],
+        )
+        query.select.assert_any_call("*")
+        query.select.assert_any_call("id,order_number,created_at,total_amount,status")
+        query.eq.assert_any_call("id", "user-123")
+        query.eq.assert_any_call("profile_id", "user-123")
 
     @patch.dict(
         os.environ,
@@ -765,8 +783,18 @@ class AuthRoutesTest(unittest.TestCase):
         query.select.return_value = query
         query.eq.return_value = query
         query.limit.return_value = query
-        query.execute.return_value.data = [
-            {"id": "user-123", "full_name": "회원 이름", "email": "member@example.test"}
+        query.order.return_value = query
+        query.execute.side_effect = [
+            SimpleNamespace(
+                data=[
+                    {
+                        "id": "user-123",
+                        "full_name": "회원 이름",
+                        "email": "member@example.test",
+                    }
+                ]
+            ),
+            SimpleNamespace(data=[]),
         ]
         with self.client.session_transaction() as flask_session:
             flask_session["user_id"] = "user-123"
@@ -781,6 +809,141 @@ class AuthRoutesTest(unittest.TestCase):
         html = response.get_data(as_text=True)
         self.assertNotIn("비밀번호 변경", html)
         self.assertNotIn('name="current_password"', html)
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_mypage_shows_order_details_and_refund_only_for_delivered_orders(
+        self, create_client
+    ):
+        auth_session = self.auth_session()
+        create_client.return_value.auth.get_user.return_value.user = SimpleNamespace(
+            id="user-123",
+            app_metadata={"provider": "email", "providers": ["email"]},
+            identities=[],
+        )
+        profile = {
+            "id": "user-123",
+            "full_name": "회원 이름",
+            "email": "member@example.test",
+        }
+        orders = [
+            {
+                "id": "order-delivered",
+                "order_number": "ORDER-NEW",
+                "created_at": "2025-03-01T10:30:00+00:00",
+                "total_amount": 53000,
+                "status": "delivered",
+            },
+            {
+                "id": "order-paid",
+                "order_number": "ORDER-PAID",
+                "created_at": "2025-02-28T15:00:00+00:00",
+                "total_amount": 18000,
+                "status": "paid",
+            },
+            {
+                "id": "order-preparing",
+                "order_number": "ORDER-PREPARING",
+                "created_at": "2025-02-28T14:00:00+00:00",
+                "total_amount": 18000,
+                "status": "preparing",
+            },
+            {
+                "id": "order-shipped",
+                "order_number": "ORDER-SHIPPED",
+                "created_at": "2025-02-28T13:30:00+00:00",
+                "total_amount": 12000,
+                "status": "shipped",
+            },
+            {
+                "id": "order-cancelled",
+                "order_number": "ORDER-CANCELLED",
+                "created_at": "2025-02-28T13:00:00+00:00",
+                "total_amount": 12000,
+                "status": "cancelled",
+            },
+            {
+                "id": "order-refund-requested",
+                "order_number": "ORDER-REFUND-REQUESTED",
+                "created_at": "2025-02-28T12:00:00+00:00",
+                "total_amount": 12000,
+                "status": "refund_requested",
+            },
+            {
+                "id": "order-refunded",
+                "order_number": "ORDER-REFUNDED",
+                "created_at": "2025-02-28T11:00:00+00:00",
+                "total_amount": 12000,
+                "status": "refunded",
+            },
+        ]
+        items = [
+            {
+                "order_id": "order-delivered",
+                "quantity": 2,
+                "price": 25000,
+                "product_options": {
+                    "color": "블랙",
+                    "size": "M",
+                    "products": {"name": "테스트 셔츠"},
+                },
+            }
+        ]
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.order.return_value = query
+        query.in_.return_value = query
+        query.execute.side_effect = [
+            SimpleNamespace(data=[profile]),
+            SimpleNamespace(data=orders),
+            SimpleNamespace(data=items),
+        ]
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.get("/mypage")
+
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertLess(html.index("ORDER-NEW"), html.index("ORDER-PAID"))
+        self.assertLess(html.index("ORDER-PAID"), html.index("ORDER-PREPARING"))
+        self.assertIn("결제 완료", html)
+        self.assertIn("배송중", html)
+        self.assertIn("테스트 셔츠", html)
+        self.assertIn("색상: 블랙", html)
+        self.assertIn("사이즈: M", html)
+        self.assertIn("2개 × 25,000원", html)
+        self.assertIn("50,000원", html)
+        self.assertIn('class="badge text-bg-success">배송 완료</span>', html)
+        self.assertIn('class="badge text-bg-primary">결제 완료</span>', html)
+        self.assertIn('class="badge text-bg-primary">상품 준비중</span>', html)
+        self.assertIn('class="badge text-bg-info">배송중</span>', html)
+        self.assertIn('class="badge text-bg-secondary">주문 취소</span>', html)
+        self.assertIn('class="badge text-bg-warning">환불 신청</span>', html)
+        self.assertIn('class="badge text-bg-warning">환불 완료</span>', html)
+        self.assertEqual(html.count('class="btn btn-sm btn-outline-warning"'), 1)
+        query.order.assert_called_once_with("created_at", desc=True)
+        query.in_.assert_called_once_with(
+            "order_id",
+            [
+                "order-delivered",
+                "order-paid",
+                "order-preparing",
+                "order-shipped",
+                "order-cancelled",
+                "order-refund-requested",
+                "order-refunded",
+            ],
+        )
 
     @patch.dict(
         os.environ,
@@ -814,6 +977,7 @@ class AuthRoutesTest(unittest.TestCase):
             SimpleNamespace(data=[old_profile]),
             SimpleNamespace(data=[updated_profile]),
             SimpleNamespace(data=[updated_profile]),
+            SimpleNamespace(data=[]),
         ]
         with self.client.session_transaction() as flask_session:
             flask_session["user_id"] = "user-123"

@@ -13,6 +13,7 @@ def create_app():
     load_dotenv()
 
     app = Flask(__name__)
+    app.config["TESTING"] = os.getenv("FLASK_TESTING") == "1"
     app.config["SECRET_KEY"] = (
         os.getenv("SECRET_KEY")
         or os.getenv("FLASK_SECRET_KEY")

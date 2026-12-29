@@ -1,5 +1,44 @@
 {% extends "base.html" %}
 {% block title %}주문 완료 — VIBE-FASHION{% endblock %}
 {% block content %}
-<section class="order-complete section-wrap"><span class="complete-mark">✓</span><span class="eyebrow">THANK YOU, {{ name }}</span><h1>주문이 완료되었어요.</h1><p>VIBE-FASHION과 함께해 주셔서 고맙습니다.<br>오늘의 스타일을 즐겨보세요.</p><a class="button button-dark" href="{{ url_for('main.home') }}">쇼핑 계속하기 <span>→</span></a></section>
+<section class="order-complete section-wrap">
+  <span class="complete-mark">✓</span>
+  <span class="eyebrow">THANK YOU, {{ name }}</span>
+  {% if status == "pending" %}
+  <h1>주문이 접수되었어요.</h1>
+  <p>결제는 완료되지 않았으며, 이 데모 경로에서는 재고와 장바구니를 변경하지 않습니다.</p>
+  {% else %}
+  <h1>주문이 완료되었어요.</h1>
+  {% endif %}
+  <p><span class="badge text-bg-{{ badge_color }}">{{ status_label }}</span></p>
+  {% if status == "paid" %}
+  <p>상품 준비가 시작되면 마이페이지에서 배송 상태를 확인하실 수 있습니다</p>
+  {% endif %}
+  <div class="order-complete-details">
+    <dl class="order-complete-meta">
+      <div><dt>주문번호</dt><dd>{{ order_number }}</dd></div>
+      <div><dt>배송지</dt><dd>{{ shipping_address }}</dd></div>
+    </dl>
+    <h2>주문 상품</h2>
+    <ul class="order-complete-items">
+      {% for item in items %}
+      <li class="order-complete-item">
+        <div>
+          <strong>{{ item.name }}</strong>
+          {% if item.variant %}<span>{{ item.variant }}</span>{% endif %}
+          <small>{{ "{:,}".format(item.unit_price) }}원 × {{ item.quantity }}</small>
+        </div>
+        <strong>{{ "{:,}".format(item.subtotal) }}원</strong>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="summary-row"><span>배송비</span><span>{{ "무료" if shipping_fee == 0 else "{:,}원".format(shipping_fee) }}</span></div>
+    <div class="summary-total"><span>{{ "예상 주문 금액" if status == "pending" else "결제 금액" }}</span><strong>{{ "{:,}".format(total_amount) }}원</strong></div>
+  </div>
+  <p>{% if status == "pending" %}주문해 주셔서 고맙습니다.{% else %}VIBE-FASHION과 함께해 주셔서 고맙습니다.<br>오늘의 스타일을 즐겨보세요.{% endif %}</p>
+  <div class="order-complete-actions">
+    <a class="button button-outline" href="{{ url_for('auth.mypage') }}">마이페이지로 <span>→</span></a>
+    <a class="button button-dark" href="{{ url_for('main.home') }}">쇼핑 계속하기 <span>→</span></a>
+  </div>
+</section>
 {% endblock %}

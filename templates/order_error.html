@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}주문 처리 실패 — VIBE-FASHION{% endblock %}
+{% block content %}
+<section class="order-complete section-wrap">
+  <span class="complete-mark" aria-hidden="true">!</span>
+  <span class="eyebrow">ORDER NOT COMPLETED</span>
+  <h1>주문을 완료하지 못했어요.</h1>
+  <p role="alert">{{ error_message }}</p>
+  {% if order_number %}<p>주문번호: {{ order_number }}</p>{% endif %}
+  {% if partial_changes %}
+  <p role="alert">요청은 하나의 데이터베이스 트랜잭션이 아니므로 일부 재고나 주문 정보가 이미 변경되었을 수 있습니다. 관리자 확인이 필요합니다.</p>
+  {% else %}
+  <p>결제 완료로 처리되지 않았습니다. 장바구니를 확인한 뒤 다시 시도해 주세요.</p>
+  {% endif %}
+  <a class="button button-dark" href="{{ url_for('main.view_cart') }}">장바구니로 돌아가기 <span>→</span></a>
+</section>
+{% endblock %}

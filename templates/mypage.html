@@ -84,7 +84,63 @@
       {% endif %}
     </div>
     <div class="tab-pane fade" id="orders-pane" role="tabpanel" aria-labelledby="orders-tab" tabindex="0">
+      {% if orders_error %}
+      <div class="alert alert-danger mb-0" role="alert">{{ orders_error }}</div>
+      {% elif orders %}
+      <div class="accordion" id="order-history">
+        {% for order in orders %}
+        <div class="accordion-item">
+          <h2 class="accordion-header" id="order-heading-{{ loop.index }}">
+            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#order-details-{{ loop.index }}" aria-expanded="false" aria-controls="order-details-{{ loop.index }}">
+              <span class="d-flex flex-wrap align-items-center gap-3 w-100">
+                <span class="me-auto">
+                  <span class="d-block fw-semibold">{{ order.order_number }}</span>
+                  <time class="small text-muted" datetime="{{ order.created_at }}">{{ order.created_at_display }}</time>
+                </span>
+                <span class="badge text-bg-{{ order.badge_color }}">{{ order.status_label }}</span>
+                <span class="fw-semibold">{{ "{:,}".format(order.total_amount) }}원</span>
+              </span>
+            </button>
+          </h2>
+          {% if order.status == "delivered" %}
+          <div class="d-flex justify-content-end px-3 pt-3">
+            <button class="btn btn-sm btn-outline-warning" type="button">환불 신청</button>
+          </div>
+          {% endif %}
+          <div id="order-details-{{ loop.index }}" class="accordion-collapse collapse" aria-labelledby="order-heading-{{ loop.index }}" data-bs-parent="#order-history">
+            <div class="accordion-body">
+              {% if order["items"] %}
+              <div class="list-group list-group-flush">
+                {% for item in order["items"] %}
+                <div class="list-group-item px-0">
+                  <div class="d-flex flex-wrap justify-content-between gap-2">
+                    <div>
+                      <div class="fw-semibold">{{ item.name }}</div>
+                      <div class="small text-muted">
+                        {% if item.color %}색상: {{ item.color }}{% endif %}
+                        {% if item.color and item.size %} · {% endif %}
+                        {% if item.size %}사이즈: {{ item.size }}{% endif %}
+                      </div>
+                    </div>
+                    <div class="text-end">
+                      <div>{{ item.quantity }}개 × {{ "{:,}".format(item.unit_price) }}원</div>
+                      <div class="fw-semibold">{{ "{:,}".format(item.subtotal) }}원</div>
+                    </div>
+                  </div>
+                </div>
+                {% endfor %}
+              </div>
+              {% else %}
+              <p class="mb-0 text-muted">주문 상품 정보가 없습니다.</p>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
       <p class="mb-0">아직 주문 내역이 없습니다.</p>
+      {% endif %}
     </div>
     <div class="tab-pane fade" id="refunds-pane" role="tabpanel" aria-labelledby="refunds-tab" tabindex="0">
       <p class="mb-0">아직 환불 내역이 없습니다.</p>

@@ -1,5 +1,6 @@
 import os
 import time
+from datetime import datetime
 from functools import wraps
 
 from flask import (
@@ -18,6 +19,17 @@ from supabase.lib.client_options import SyncClientOptions
 from supabase_auth import SyncSupportedStorage
 
 auth_bp = Blueprint("auth", __name__)
+
+ORDER_STATUS_DISPLAY = {
+    "pending": ("결제 대기", "secondary"),
+    "paid": ("결제 완료", "primary"),
+    "preparing": ("상품 준비중", "primary"),
+    "shipped": ("배송중", "info"),
+    "delivered": ("배송 완료", "success"),
+    "cancelled": ("주문 취소", "secondary"),
+    "refund_requested": ("환불 신청", "warning"),
+    "refunded": ("환불 완료", "warning"),
+}
 
 
 class _FlaskSessionStorage(SyncSupportedStorage):
@@ -608,6 +620,124 @@ def _load_user_profile():
     return rows[0] if rows else None
 
 
+def _load_user_orders(profile_id):
+    client = get_user_supabase_client()
+    response = (
+        client.table("orders")
+        .select("id,order_number,created_at,total_amount,status")
+        .eq("profile_id", profile_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    rows = response.data
+    if not isinstance(rows, list) or not all(isinstance(order, dict) for order in rows):
+        raise ValueError("Supabase 주문 응답이 예상한 목록 형식이 아닙니다.")
+    if not rows:
+        return []
+
+    order_ids = [str(order.get("id")) for order in rows if order.get("id") is not None]
+    if len(order_ids) != len(rows) or len(set(order_ids)) != len(order_ids):
+        raise ValueError("Supabase 주문 식별자가 올바르지 않습니다.")
+    item_response = (
+        client.table("order_items")
+        .select(
+            "order_id,quantity,price,"
+            "product_options(color,size,products(name))"
+        )
+        .in_("order_id", order_ids)
+        .execute()
+    )
+    item_rows = item_response.data
+    if not isinstance(item_rows, list) or not all(
+        isinstance(item, dict) for item in item_rows
+    ):
+        raise ValueError("Supabase 주문 상품 응답이 예상한 목록 형식이 아닙니다.")
+
+    items_by_order = {order_id: [] for order_id in order_ids}
+    for item in item_rows:
+        order_id = str(item.get("order_id"))
+        quantity = item.get("quantity")
+        unit_price = item.get("price")
+        if (
+            order_id not in items_by_order
+            or not isinstance(quantity, int)
+            or isinstance(quantity, bool)
+            or quantity < 1
+            or not isinstance(unit_price, (int, float))
+            or isinstance(unit_price, bool)
+            or unit_price < 0
+            or int(unit_price) != unit_price
+        ):
+            raise ValueError("Supabase 주문 상품 항목이 올바르지 않습니다.")
+
+        option = item.get("product_options")
+        if isinstance(option, list):
+            option = option[0] if len(option) == 1 else None
+        if not isinstance(option, dict):
+            option = {}
+        product = option.get("products")
+        if isinstance(product, list):
+            product = product[0] if len(product) == 1 else None
+        name = (
+            product.get("name")
+            if isinstance(product, dict) and isinstance(product.get("name"), str)
+            else "상품 정보 없음"
+        )
+        color = option.get("color") if isinstance(option.get("color"), str) else ""
+        size = option.get("size") if isinstance(option.get("size"), str) else ""
+        items_by_order[order_id].append(
+            {
+                "name": name,
+                "color": color,
+                "size": size,
+                "quantity": quantity,
+                "unit_price": int(unit_price),
+                "subtotal": int(unit_price) * quantity,
+            }
+        )
+
+    orders = []
+    for order in rows:
+        order_id = str(order["id"])
+        order_number = order.get("order_number")
+        created_at = order.get("created_at")
+        total_amount = order.get("total_amount")
+        status = order.get("status")
+        if (
+            not isinstance(order_number, str)
+            or not isinstance(created_at, str)
+            or not isinstance(total_amount, (int, float))
+            or isinstance(total_amount, bool)
+            or total_amount < 0
+            or int(total_amount) != total_amount
+            or not isinstance(status, str)
+        ):
+            raise ValueError("Supabase 주문 요약 정보가 올바르지 않습니다.")
+        parsed_date = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        status_label, badge_color = ORDER_STATUS_DISPLAY.get(
+            status, (status, "secondary")
+        )
+        order_items = items_by_order[order_id]
+        display_total = int(total_amount)
+        if status == "pending" and display_total == 0 and order_items:
+            subtotal = sum(item["subtotal"] for item in order_items)
+            display_total = subtotal + (0 if subtotal >= 50000 else 3000)
+        orders.append(
+            {
+                "id": order_id,
+                "order_number": order_number,
+                "created_at": created_at,
+                "created_at_display": parsed_date.strftime("%Y-%m-%d %H:%M %z").strip(),
+                "total_amount": display_total,
+                "status": status,
+                "status_label": status_label,
+                "badge_color": badge_color,
+                "items": order_items,
+            }
+        )
+    return orders
+
+
 @auth_bp.route("/mypage", methods=["GET", "POST"])
 @login_required
 def mypage():
@@ -680,6 +810,14 @@ def mypage():
             else:
                 return redirect(url_for("auth.mypage", message="profile_updated"))
 
+    orders = []
+    orders_error = None
+    try:
+        orders = _load_user_orders(session["user_id"])
+    except Exception:
+        current_app.logger.exception("Supabase 주문 내역 조회에 실패했습니다.")
+        orders_error = "주문 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+
     return render_template(
         "mypage.html",
         error=error,
@@ -687,6 +825,8 @@ def mypage():
         name=name,
         email=email,
         phone=phone,
+        orders=orders,
+        orders_error=orders_error,
         password_change_available=password_change_available,
         password_change_modal_open=password_change_modal_open,
     )
