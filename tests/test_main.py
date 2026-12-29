@@ -1,5 +1,6 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from app import create_app
@@ -20,9 +21,9 @@ class HomeProductsTest(unittest.TestCase):
         query.eq.return_value = query
         query.limit.return_value = query
         query.execute.return_value.data = [
-            {"name": "티셔츠", "price": 19900, "thumbnail_url": "https://example.test/shirt.jpg",
+            {"id": "shirt-123", "name": "티셔츠", "price": 19900, "thumbnail_url": "https://example.test/shirt.jpg",
              "categories": {"name": "상의"}},
-            {"name": "가방", "price": 30000, "thumbnail_url": "https://example.test/bag.jpg",
+            {"id": "bag-456", "name": "가방", "price": 30000, "thumbnail_url": "https://example.test/bag.jpg",
              "categories": {"name": "가방"}},
         ]
 
@@ -33,11 +34,52 @@ class HomeProductsTest(unittest.TestCase):
         self.assertIn("19,900원", html)
         self.assertIn("https://example.test/shirt.jpg", html)
         self.assertNotIn("https://example.test/bag.jpg", html)
-        self.assertNotIn('class="quick-add"', html)
+        self.assertIn('action="/cart/add/product/shirt-123"', html)
+        self.assertIn('aria-label="티셔츠 장바구니에 담기"', html)
         create_client.return_value.table.assert_called_once_with("products")
         query.eq.assert_any_call("is_active", True)
         query.eq.assert_any_call("is_featured", True)
         query.limit.assert_called_once_with(4)
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.main.create_client")
+    def test_featured_product_can_be_added_and_shown_in_cart(self, create_client):
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.in_.return_value = query
+        query.execute.side_effect = [
+            SimpleNamespace(data=[{"id": "shirt-123"}]),
+            SimpleNamespace(
+                data=[
+                    {
+                        "id": "shirt-123",
+                        "name": "티셔츠",
+                        "price": 19900,
+                        "thumbnail_url": "https://example.test/shirt.jpg",
+                        "categories": {"name": "상의"},
+                    }
+                ]
+            ),
+        ]
+
+        added = self.client.post("/cart/add/product/shirt-123")
+        cart_page = self.client.get(added.headers["Location"])
+
+        self.assertEqual(added.status_code, 302)
+        self.assertEqual(added.headers["Location"], "/cart")
+        self.assertEqual(cart_page.status_code, 200)
+        html = cart_page.get_data(as_text=True)
+        self.assertIn("티셔츠", html)
+        self.assertIn("상의", html)
+        self.assertIn("19,900원", html)
+        self.assertIn("https://example.test/shirt.jpg", html)
+        with self.client.session_transaction() as flask_session:
+            self.assertEqual(flask_session["cart"]["product:shirt-123"], 1)
 
     @patch.dict(os.environ, {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"})
     @patch("routes.main.create_client", side_effect=RuntimeError("connection failed"))

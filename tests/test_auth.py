@@ -376,6 +376,13 @@ class AuthRoutesTest(unittest.TestCase):
             user=SimpleNamespace(id="user-123", email="member@example.test"),
             session=self.auth_session(),
         )
+        profile_query = create_client.return_value.table.return_value
+        profile_query.select.return_value = profile_query
+        profile_query.eq.return_value = profile_query
+        profile_query.limit.return_value = profile_query
+        profile_query.execute.return_value.data = [
+            {"id": "user-123", "name": "회원", "email": "member@example.test"}
+        ]
 
         response = self.client.get(
             "/auth/confirm?token_hash=valid-token&type=signup"
@@ -686,8 +693,19 @@ class AuthRoutesTest(unittest.TestCase):
         {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
     )
     @patch("routes.auth.create_client")
-    def test_mypage_shows_shopping_sections_and_empty_states(self, create_client):
+    def test_mypage_shows_profile_and_three_bootstrap_tabs(self, create_client):
         auth_session = self.auth_session()
+        profile = {
+            "id": "user-123",
+            "full_name": "회원 이름",
+            "email": "profile@example.test",
+            "phone": "010-1234-5678",
+        }
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.execute.return_value.data = [profile]
         with self.client.session_transaction() as flask_session:
             flask_session["user_id"] = "user-123"
             flask_session["user_email"] = "member@example.test"
@@ -699,16 +717,68 @@ class AuthRoutesTest(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
-        for section in ("최근 기록", "구매내역", "포인트", "쿠폰"):
-            self.assertIn(section, html)
-        self.assertIn("member@example.test님, 반가워요.", html)
-        self.assertIn("최근 주문내역", html)
-        self.assertIn("입금대기", html)
-        self.assertIn("배송완료", html)
-        self.assertIn("교환 신청", html)
-        self.assertIn("아직 구매내역이 없습니다.", html)
-        self.assertIn("포인트 내역이 없습니다.", html)
-        self.assertIn("보유한 쿠폰이 없습니다.", html)
+        for tab in ("내 정보", "주문 내역", "환불 내역"):
+            self.assertIn(tab, html)
+        self.assertIn('data-bs-toggle="tab"', html)
+        self.assertIn('value="회원 이름"', html)
+        self.assertIn('value="profile@example.test"', html)
+        self.assertIn('value="010-1234-5678"', html)
+        self.assertIn("아직 주문 내역이 없습니다.", html)
+        self.assertIn("아직 환불 내역이 없습니다.", html)
+        self.assertNotIn("실습이 진행되며", html)
+        create_client.return_value.table.assert_called_once_with("profiles")
+        query.select.assert_called_once_with("*")
+        query.eq.assert_called_once_with("id", "user-123")
+
+    @patch.dict(
+        os.environ,
+        {"SUPABASE_URL": "https://example.test", "SUPABASE_PUBLISHABLE_KEY": "test-key"},
+    )
+    @patch("routes.auth.create_client")
+    def test_mypage_updates_name_and_phone_with_user_client(self, create_client):
+        auth_session = self.auth_session()
+        old_profile = {
+            "id": "user-123",
+            "full_name": "기존 이름",
+            "email": "member@example.test",
+            "phone": "",
+        }
+        updated_profile = {
+            **old_profile,
+            "full_name": "새 이름",
+            "phone": "010-9876-5432",
+        }
+        query = create_client.return_value.table.return_value
+        query.select.return_value = query
+        query.eq.return_value = query
+        query.limit.return_value = query
+        query.update.return_value = query
+        query.execute.side_effect = [
+            SimpleNamespace(data=[old_profile]),
+            SimpleNamespace(data=[updated_profile]),
+            SimpleNamespace(data=[updated_profile]),
+        ]
+        with self.client.session_transaction() as flask_session:
+            flask_session["user_id"] = "user-123"
+            flask_session["user_email"] = "member@example.test"
+            flask_session["supabase_access_token"] = auth_session.access_token
+            flask_session["supabase_refresh_token"] = auth_session.refresh_token
+            flask_session["supabase_expires_at"] = auth_session.expires_at
+
+        response = self.client.post(
+            "/mypage", data={"name": "새 이름", "phone": "010-9876-5432"}
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response.headers["Location"], "/mypage?message=profile_updated"
+        )
+        query.update.assert_called_once_with(
+            {"full_name": "새 이름", "phone": "010-9876-5432"}
+        )
+        query.eq.assert_any_call("id", "user-123")
+        page = self.client.get(response.headers["Location"])
+        self.assertIn('value="새 이름"', page.get_data(as_text=True))
 
     def test_login_page_has_microsoft_oauth_link(self):
         response = self.client.get("/auth/login")

@@ -4,6 +4,7 @@ from flask import Blueprint, abort, current_app, redirect, render_template, requ
 from supabase import create_client
 
 main_bp = Blueprint("main", __name__)
+PRODUCT_CART_PREFIX = "product:"
 
 # 데모 상품 정보입니다. 실제 서비스에서는 데이터베이스에서 불러올 수 있습니다.
 PRODUCTS = [
@@ -45,19 +46,89 @@ PRODUCTS = [
     },
 ]
 
+def _public_supabase_client():
+    supabase_url = os.getenv("SUPABASE_URL")
+    supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    if not supabase_url or not supabase_key:
+        raise ValueError("SUPABASE_URL 및 SUPABASE_PUBLISHABLE_KEY가 필요합니다.")
+    return create_client(supabase_url, supabase_key)
+
+
+def _category_name(product):
+    categories = product.get("categories") or {}
+    if isinstance(categories, list):
+        categories = categories[0] if categories else {}
+    return categories.get("name", "") if isinstance(categories, dict) else ""
+
+
 def cart_items():
-    """세션에 저장된 상품 ID를 상품 정보와 연결합니다."""
+    """세션 장바구니의 상품 ID를 최신 상품 정보와 연결합니다."""
     cart = session.get("cart", {})
+    legacy_products = {str(product["id"]): product for product in PRODUCTS}
+    stored_product_ids = [
+        cart_key[len(PRODUCT_CART_PREFIX):]
+        for cart_key in cart
+        if cart_key.startswith(PRODUCT_CART_PREFIX)
+    ]
+    products_by_id = {}
+    if stored_product_ids:
+        response = (
+            _public_supabase_client()
+            .table("products")
+            .select("id,name,price,thumbnail_url,categories(name)")
+            .in_("id", stored_product_ids)
+            .eq("is_active", True)
+            .execute()
+        )
+        rows = response.data
+        if not isinstance(rows, list) or not all(
+            isinstance(product, dict) and product.get("id") is not None
+            for product in rows
+        ):
+            raise ValueError("Supabase 장바구니 상품 응답이 예상한 형식이 아닙니다.")
+        products_by_id = {
+            str(product["id"]): {
+                "id": product["id"],
+                "name": product["name"],
+                "price": int(product["price"]),
+                "thumbnail_url": product.get("thumbnail_url"),
+                "category": _category_name(product),
+                "color": "",
+            }
+            for product in rows
+        }
+
     items = []
-    for product in PRODUCTS:
-        quantity = cart.get(str(product["id"]), 0)
-        if quantity:
-            items.append({**product, "quantity": quantity})
+    for cart_key, quantity in cart.items():
+        if cart_key in legacy_products:
+            product = legacy_products[cart_key]
+        elif cart_key.startswith(PRODUCT_CART_PREFIX):
+            product = products_by_id.get(cart_key[len(PRODUCT_CART_PREFIX):])
+        else:
+            product = None
+        if quantity and product:
+            items.append(
+                {
+                    **product,
+                    "id": cart_key,
+                    "thumbnail_url": product.get("thumbnail_url")
+                    or f'https://picsum.photos/seed/{product.get("image", "fashion")}/360/460',
+                    "quantity": quantity,
+                }
+            )
     return items
 
 
 def cart_count():
-    return sum(item["quantity"] for item in cart_items())
+    return sum(session.get("cart", {}).values())
+
+
+def _cart_items_or_503():
+    try:
+        return cart_items()
+    except Exception:
+        current_app.logger.exception("Supabase 장바구니 상품 조회에 실패했습니다.")
+        abort(503, description="장바구니 상품을 불러오지 못했습니다.")
 
 
 @main_bp.app_context_processor
@@ -70,14 +141,10 @@ def home():
     category = request.args.get("category", "전체")
     search = request.args.get("q", "").strip()
     try:
-        supabase_url = os.environ.get("SUPABASE_URL")
-        supabase_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY")
-        if not supabase_url or not supabase_key:
-            raise ValueError("SUPABASE_URL 및 SUPABASE_PUBLISHABLE_KEY가 필요합니다.")
         response = (
-            create_client(supabase_url, supabase_key)
+            _public_supabase_client()
             .table("products")
-            .select("name,price,thumbnail_url,categories(name)")
+            .select("id,name,price,thumbnail_url,categories(name)")
             .eq("is_active", True)
             .eq("is_featured", True)
             .limit(4)
@@ -92,10 +159,11 @@ def home():
 
     products = [
         {
+            "id": item["id"],
             "name": item["name"],
             "price": f'{item["price"]:,}원',
             "thumbnail_url": item["thumbnail_url"],
-            "category": (item.get("categories") or {}).get("name", ""),
+            "category": _category_name(item),
         }
         for item in rows
     ]
@@ -128,12 +196,52 @@ def add_to_cart(product_id):
     key = str(product_id)
     cart[key] = min(cart.get(key, 0) + 1, 99)
     session["cart"] = cart
-    return redirect(request.referrer or url_for("main.home"))
+    return redirect(url_for("main.view_cart"))
+
+
+@main_bp.post("/cart/add/product/<string:product_id>")
+def add_product_to_cart(product_id):
+    try:
+        response = (
+            _public_supabase_client()
+            .table("products")
+            .select("id")
+            .eq("id", product_id)
+            .eq("is_active", True)
+            .limit(1)
+            .execute()
+        )
+        rows = response.data
+        if not isinstance(rows, list) or not all(
+            isinstance(product, dict) and str(product.get("id")) == product_id
+            for product in rows
+        ):
+            raise ValueError("Supabase 상품 응답이 예상한 목록 형식이 아닙니다.")
+    except Exception:
+        current_app.logger.exception("Supabase 장바구니 상품 확인에 실패했습니다.")
+        abort(503, description="상품을 장바구니에 담지 못했습니다.")
+    if not rows:
+        abort(404)
+
+    cart = session.get("cart", {})
+    key = f"{PRODUCT_CART_PREFIX}{product_id}"
+    cart[key] = min(cart.get(key, 0) + 1, 99)
+    session["cart"] = cart
+    return redirect(url_for("main.view_cart"))
 
 
 @main_bp.get("/cart")
 def view_cart():
-    items = cart_items()
+    try:
+        items = cart_items()
+    except Exception:
+        current_app.logger.exception("Supabase 장바구니 상품 조회에 실패했습니다.")
+        return render_template(
+            "cart.html",
+            items=[],
+            subtotal=0,
+            error="장바구니 상품을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
+        ), 503
     subtotal = sum(item["price"] * item["quantity"] for item in items)
     return render_template("cart.html", items=items, subtotal=subtotal)
 
@@ -141,9 +249,11 @@ def view_cart():
 @main_bp.post("/cart/update")
 def update_cart():
     product_id = request.form.get("product_id", "")
-    if not any(str(item["id"]) == product_id for item in PRODUCTS):
-        abort(404)
     cart = session.get("cart", {})
+    if product_id not in cart and not any(
+        str(item["id"]) == product_id for item in PRODUCTS
+    ):
+        abort(404)
     action = request.form.get("action")
     if action == "remove":
         cart.pop(product_id, None)
@@ -162,7 +272,7 @@ def update_cart():
 
 @main_bp.route("/checkout", methods=["GET", "POST"])
 def checkout():
-    items = cart_items()
+    items = _cart_items_or_503()
     if not items:
         return redirect(url_for("main.view_cart"))
     subtotal = sum(item["price"] * item["quantity"] for item in items)

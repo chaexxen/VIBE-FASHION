@@ -3,12 +3,13 @@
 {% block content %}
 <section class="page-heading section-wrap"><span class="eyebrow">YOUR EVERYDAY EDIT</span><h1>장바구니</h1><p>마음에 든 것들을 모아두었어요.</p></section>
 <section class="cart-page section-wrap">
-  {% if items %}
+  {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>
+  {% elif items %}
   <div class="cart-layout">
     <div class="cart-items">
       {% for item in items %}
       <article class="cart-item">
-        <img src="https://picsum.photos/seed/{{ item.image }}/360/460" alt="{{ item.name }}">
+        <img src="{{ item.thumbnail_url }}" alt="{{ item.name }}">
         <div class="cart-item-info"><span class="eyebrow">{{ item.category }}</span><h2>{{ item.name }}</h2><p>{{ item.color }}</p><strong>{{ "{:,}".format(item.price) }}원</strong>
           <div class="quantity-control"><form action="{{ url_for('main.update_cart') }}" method="post"><input type="hidden" name="product_id" value="{{ item.id }}"><input type="hidden" name="quantity" value="{{ item.quantity - 1 }}"><button type="submit" aria-label="수량 줄이기">−</button></form><span>{{ item.quantity }}</span><form action="{{ url_for('main.update_cart') }}" method="post"><input type="hidden" name="product_id" value="{{ item.id }}"><input type="hidden" name="quantity" value="{{ item.quantity + 1 }}"><button type="submit" aria-label="수량 늘리기">+</button></form></div>
         </div>

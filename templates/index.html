@@ -35,6 +35,9 @@
       <div class="product-image-wrap">
         <img class="product-image" src="{{ product.thumbnail_url }}" alt="{{ product.name }}" loading="lazy">
         <button class="wish-button" aria-label="{{ product.name }} 찜하기" type="button">♡</button>
+        <form class="quick-add" action="{{ url_for('main.add_product_to_cart', product_id=product.id) }}" method="post">
+          <button type="submit" aria-label="{{ product.name }} 장바구니에 담기"><span>장바구니 담기</span><span aria-hidden="true">+</span></button>
+        </form>
       </div>
       <div class="product-meta"><span>{{ product.category }}</span><span class="swatch" aria-hidden="true"></span></div>
       <h3>{{ product.name }}</h3>

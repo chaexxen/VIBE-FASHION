@@ -64,6 +64,7 @@ SUCCESS_MESSAGES = {
     "password_reset_sent": "비밀번호 재설정 메일을 보냈습니다. 메일함을 확인해 주세요.",
     "password_updated": "비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.",
     "signup_email_sent": "인증 메일을 보냈습니다.",
+    "profile_updated": "회원 정보가 수정되었습니다.",
 }
 
 
@@ -552,13 +553,85 @@ def reset_password():
         return _error_redirect("auth.login", "password_reset_failed")
 
 
-@auth_bp.get("/mypage")
+def _load_user_profile():
+    response = (
+        get_user_supabase_client()
+        .table("profiles")
+        .select("*")
+        .eq("id", session["user_id"])
+        .limit(1)
+        .execute()
+    )
+    rows = response.data
+    if not isinstance(rows, list) or not all(
+        isinstance(profile, dict) for profile in rows
+    ):
+        raise ValueError("Supabase 프로필 응답이 예상한 목록 형식이 아닙니다.")
+    return rows[0] if rows else None
+
+
+@auth_bp.route("/mypage", methods=["GET", "POST"])
 @login_required
 def mypage():
     error, message = _messages()
+    profile = None
+    try:
+        profile = _load_user_profile()
+    except Exception:
+        current_app.logger.warning("Supabase 회원 정보 조회에 실패했습니다.")
+        error = "회원 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
+    if profile is None and not error:
+        error = "회원 프로필을 찾을 수 없습니다."
+
+    name = ""
+    phone = ""
+    if profile:
+        name = profile.get("name") or profile.get("full_name") or ""
+        phone = profile.get("phone") or ""
+    email = (
+        (profile or {}).get("email")
+        or session.get("user_email")
+        or ""
+    )
+
+    if request.method == "POST" and not error:
+        name = request.form.get("name", "").strip()
+        phone = request.form.get("phone", "").strip()
+        if not name:
+            error = "이름을 입력해 주세요."
+        elif not profile:
+            error = "회원 프로필을 찾을 수 없어 정보를 저장하지 못했습니다."
+        else:
+            name_column = (
+                "full_name"
+                if "full_name" in profile and "name" not in profile
+                else "name"
+            )
+            try:
+                response = (
+                    get_user_supabase_client()
+                    .table("profiles")
+                    .update({name_column: name, "phone": phone})
+                    .eq("id", session["user_id"])
+                    .select("*")
+                    .execute()
+                )
+                rows = response.data
+                if not isinstance(rows, list) or not rows or not isinstance(
+                    rows[0], dict
+                ):
+                    raise ValueError("Supabase에서 회원 정보를 수정하지 못했습니다.")
+            except Exception:
+                current_app.logger.warning("Supabase 회원 정보 수정에 실패했습니다.")
+                error = "회원 정보를 수정하지 못했습니다. 입력 내용을 확인해 주세요."
+            else:
+                return redirect(url_for("auth.mypage", message="profile_updated"))
+
     return render_template(
         "mypage.html",
         error=error,
         message=message,
-        user_email=session.get("user_email"),
+        name=name,
+        email=email,
+        phone=phone,
     )
